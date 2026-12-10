@@ -9,3 +9,8 @@ add_test(NAME core COMMAND test_core)
 add_executable(test_platform test_platform.c)
 target_link_libraries(test_platform PRIVATE ld_platform ld_core ld_warnings)
 add_test(NAME platform COMMAND test_platform "${LD_TEST_TMPDIR}")
+
+add_executable(test_discovery test_discovery.c)
+target_link_libraries(test_discovery PRIVATE ld_net ld_warnings)
+add_test(NAME discovery COMMAND test_discovery)
+set_tests_properties(discovery PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
