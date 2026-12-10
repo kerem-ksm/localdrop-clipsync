@@ -46,3 +46,11 @@ desktop.ini
 *.log
 received/
 *.ldpart
+*.ldpart.*
+*.tmp
+
+# Testler (argümansız çalıştırılınca ./test_tmp kullanır) ve belge örnekleri
+test_tmp/
+gelen/
+*-pano.txt
+*.txt.w
