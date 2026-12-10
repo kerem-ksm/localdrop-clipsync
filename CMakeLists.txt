@@ -108,6 +108,9 @@ add_library(ld_net STATIC
     src/net/transfer.c)
 target_link_libraries(ld_net PUBLIC ld_core ld_platform PRIVATE ld_warnings)
 
+add_executable(localdrop src/app/main.c)
+target_link_libraries(localdrop PRIVATE ld_net ld_warnings)
+
 if(LD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
