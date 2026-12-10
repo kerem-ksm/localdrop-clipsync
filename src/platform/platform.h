@@ -154,4 +154,26 @@ int ld_path_exists(const char *path);  /* 1/0 */
 int ld_mkdir(const char *path);        /* zaten varsa LD_OK */
 int ld_disk_free(const char *dir, uint64_t *bytes);
 
+
+/* ---- Pano (yalnız UTF-8 düz metin) ----------------------------------- */
+/*
+ * Satır sonları her zaman LF ('\n') olarak normalize edilir: Windows'ta
+ * okurken CRLF → LF, yazarken LF → CRLF dönüştürülür. Böylece aynı metin
+ * her platformda aynı SHA-256'yı üretir (döngü önleme buna dayanır).
+ *
+ * ld_clip_get_text: *out malloc ile ayrılır, NUL ile biter (*len NUL hariç).
+ *   LD_OK, LD_ERR_NOTFOUND (panoda metin yok), LD_ERR_TOOBIG (> max bayt),
+ *   LD_ERR_NOTSUP (araç/destek yok), LD_ERR_IO (pano meşgul vb.).
+ * ld_clip_set_text: LD_OK, LD_ERR_NOTSUP veya LD_ERR_IO.
+ * ld_clip_sequence: içerik her değiştiğinde artan sayaç (Windows:
+ *   GetClipboardSequenceNumber). Desteklenmiyorsa 0 → çağıran içeriği
+ *   yoklayıp hash ile karşılaştırmalıdır.
+ * ld_clip_backend: insan için okunur arka uç adı ("win32", "wl-clipboard",
+ *   "xclip", "xsel", "pbcopy") ya da destek yoksa NULL.
+ */
+int         ld_clip_get_text(char **out, size_t *len, size_t max);
+int         ld_clip_set_text(const char *utf8, size_t len);
+uint64_t    ld_clip_sequence(void);
+const char *ld_clip_backend(void);
+
 #endif /* LD_PLATFORM_H */

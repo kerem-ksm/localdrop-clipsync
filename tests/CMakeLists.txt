@@ -34,3 +34,9 @@ add_executable(test_server test_server.c)
 target_link_libraries(test_server PRIVATE ld_net ld_warnings)
 add_test(NAME server COMMAND test_server "${LD_TEST_TMPDIR}")
 set_tests_properties(server PROPERTIES TIMEOUT 120)
+
+# Gerçek panoya yazar: yalnız LD_TEST_CLIPBOARD=1 iken çalışır, yoksa SKIP.
+add_executable(test_clipboard test_clipboard.c)
+target_link_libraries(test_clipboard PRIVATE ld_platform ld_core ld_warnings)
+add_test(NAME clipboard COMMAND test_clipboard)
+set_tests_properties(clipboard PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
