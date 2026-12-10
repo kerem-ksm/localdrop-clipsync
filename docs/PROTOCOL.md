@@ -300,6 +300,29 @@ gönderir → sonsuz döngü. Önlem:
 Windows tarafı okurken `CRLF→LF`, yazarken `LF→CRLF` dönüşümü yapar.
 `data` geçerli UTF-8 olmalıdır (alıcı doğrular).
 
+**Taşıma (v1):** Pano paketleri dosya aktarımıyla aynı TCP portuna, kısa
+ömürlü bir bağlantıyla gider:
+
+```
+ Gönderen                                   Alıcı
+     |--- DISCOVERY(ANNOUNCE) ------------->  |
+     |  <------------- DISCOVERY(ANNOUNCE) ---|   el sıkışma
+     |--- CLIPBOARD (seq=k) ---------------->  |   dedup + SHA-256 + UTF-8 doğrulama
+     |  <---------- ACK(CLIPBOARD, k) -------|   transfer_id = clip_id
+     |        veya ERROR REJECTED / TOO_LARGE / HASH_MISMATCH / PROTOCOL
+```
+
+- Yalnız DISCOVERY'de `caps & CLIP_TEXT` bildiren eşlere gönderilir.
+- `ERROR` bağlantıyı bozmaz; aynı bağlantıda başka paket gönderilebilir.
+- Yinelenen, kendi kaynaklı veya zaten güncel içerik **ACK** alır (zararsız).
+- **Uygulama politikası:** metin en çok **1 MiB** (`LD_CLIP_MAX_BYTES`).
+  Daha büyüğü gönderilmez; gelirse `ERROR TOO_LARGE`. Boş ya da son
+  senkronize içerikle aynı (SHA-256) metin gönderilmez. Yerel yayınlar
+  arasında en az 150 ms bulunur (pano yöneticisi çalkantısına karşı).
+- Başlangıçta panoda bulunan içerik yayınlanmaz; yalnız **değişiklikler**.
+- Bilinen sınır: iki cihazda aynı anda farklı metin kopyalanırsa içerikler
+  yer değiştirebilir (son yazan kazanır); döngü oluşmaz (bkz. testler).
+
 ---
 
 ## 5. Dosya aktarım akışı
@@ -333,8 +356,13 @@ Windows tarafı okurken `CRLF→LF`, yazarken `LF→CRLF` dönüşümü yapar.
   onay vermesi için), son `ACK(FILE_END)` için en fazla **30 sn** bekler
   (alıcının fsync süresi dahil). Diğer tüm okuma/yazma beklemeleri 30 sn'lik
   boşta kalma (idle) zaman aşımına tabidir.
-- v1 alıcısı bağlantıları sırayla işler; bir aktarım sürerken gelen yeni
-  bağlantı, ilki bitene kadar işletim sisteminin kabul kuyruğunda bekler.
+- Alıcı bağlantıları **eşzamanlı** işler: sabit boyutlu bir işçi havuzu
+  (varsayılan 4, `--workers N`) ve sınırlı bir iş kuyruğu. Havuz ve kuyruk
+  doluysa yeni bağlantılar işletim sisteminin kabul kuyruğunda bekler.
+  Kullanıcı onayları tek bir arayüz iş parçacığında sırayla sorulur (110 sn,
+  gönderenin 120 sn'lik beklemesinin altında).
+- Alıcı kapanırken (Ctrl+C) yarım aktarımlara `ERROR CANCELLED` gönderir,
+  `.ldpart` dosyalarını siler ve keşifte `BYE` yayınlar.
 - Bellek kullanımı her iki tarafta sabittir: bir chunk tamponu + bir
   paket tamponu; dosya boyutundan bağımsızdır.
 

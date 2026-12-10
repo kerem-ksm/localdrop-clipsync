@@ -61,8 +61,11 @@ static int file_get(void *ctx, char **out, size_t *len, size_t max)
     ld_file_close(f);
     if (r != LD_OK)
         return r;
+    size_t i0 = 0; /* UTF-8 BOM'u at (ör. PowerShell 5.1 Set-Content -Encoding utf8) */
+    if (n >= 3 && (uint8_t)buf[0] == 0xEF && (uint8_t)buf[1] == 0xBB && (uint8_t)buf[2] == 0xBF)
+        i0 = 3;
     size_t j = 0; /* CRLF → LF: sistem panosuyla aynı normalizasyon */
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = i0; i < n; i++) {
         if (buf[i] == '\r' && i + 1 < n && buf[i + 1] == '\n')
             continue;
         buf[j++] = buf[i];

@@ -75,58 +75,92 @@ include edilir (makro kirliliği — `min`, `max`, `ERROR` — dışarı sızmaz
 
 ## 4. Pano (clipboard) — en çok farklılaşan alan
 
-Ortak arayüz:
+Uygulanan arayüz (`platform.h`; yalnız UTF-8 düz metin, satır sonları LF):
 
 ```c
-typedef void (*ld_clip_changed_fn)(void *user);
-int  ld_clip_open(ld_clip_changed_fn on_change, void *user); /* izlemeyi başlat */
-int  ld_clip_get_text(char **utf8, size_t *len);             /* çağıran free() eder */
-int  ld_clip_set_text(const char *utf8, size_t len);
-void ld_clip_close(void);
+int         ld_clip_get_text(char **out, size_t *len, size_t max); /* free() */
+int         ld_clip_set_text(const char *utf8, size_t len);
+uint64_t    ld_clip_sequence(void); /* değişim sayacı; yoksa 0 */
+const char *ld_clip_backend(void);  /* "win32", "xclip", ... ya da NULL */
 ```
 
-| Platform | Okuma / yazma | Değişiklik bildirimi |
-|----------|---------------|----------------------|
-| **Windows** | `OpenClipboard` + `GetClipboardData(CF_UNICODETEXT)` / `SetClipboardData`; UTF-16 ↔ UTF-8 | `AddClipboardFormatListener` + gizli mesaj penceresi (`HWND_MESSAGE`) ayrı bir thread'de — olay tabanlı, yoklama yok |
-| **macOS** | `NSPasteboard` (küçük bir `.m` dosyası, `-framework AppKit`) | `changeCount` değerinin ~250 ms'de bir yoklanması (macOS olay API'si sunmaz) |
-| **Linux / X11** | Xlib `CLIPBOARD` seçimi; sahiplik için görünmez pencere | XFixes `XFixesSelectSelectionInput` olayları |
-| **Linux / Wayland** | `wlr-data-control` protokolü; yoksa `wl-paste --watch` / `wl-copy` alt süreci | `wl-paste --watch` veya protokol olayı |
+| Platform | Okuma / yazma | Değişiklik algılama |
+|----------|---------------|---------------------|
+| **Windows** | `CF_UNICODETEXT`, UTF-16 ↔ UTF-8, CRLF ↔ LF. Yazarken kısa ömürlü bir `HWND_MESSAGE` sahibi pencere (gecikmeli oluşturma yok → pencere yok edilince veri kalır; pompalanmayan pencere başka uygulamaları kilitlemez) | `GetClipboardSequenceNumber` — sayaç değişmedikçe içerik okunmaz |
+| **macOS** | `pbpaste` / `pbcopy` | İçerik yoklama + SHA-256 karşılaştırma |
+| **Linux / Wayland** | `wl-paste --no-newline` / `wl-copy` (`WAYLAND_DISPLAY` varsa) | İçerik yoklama |
+| **Linux / X11** | `xclip -selection clipboard`, yoksa `xsel -b` (`DISPLAY` varsa) | İçerik yoklama |
 
-Linux'ta X11/Wayland ayrımı çalışma zamanında `WAYLAND_DISPLAY` /
-`DISPLAY` ortam değişkenleriyle yapılır; ilk sürümde komut satırı
-araçlarına (`xclip`, `wl-clipboard`) düşen bir yedek uygulama
-(fallback) kabul edilebilir.
+Araç yoksa `LD_ERR_NOTSUP` döner; `--clip-file DOSYA` ile bir metin dosyası
+pano yerine kullanılabilir. Olay tabanlı izleme (`AddClipboardFormatListener`,
+XFixes, `wlr-data-control`) ve `NSPasteboard` yerel uygulaması sonraki
+aşamaya bırakıldı: Windows'ta sıra numarası yoklaması zaten ucuzdur.
+
+### ClipSync motoru (`src/clipboard/`)
+
+- `dedup.c` — saf mantık (G/Ç, saat, kilit yok): son senkronize içeriğin
+  SHA-256 + zaman damgası ve son 64 `(origin_id, clip_id)` halkası. Boş,
+  değişmemiş, > 1 MiB, geçersiz UTF-8 ve çok sık (< 150 ms) yerel
+  değişiklikleri; kendi, yinelenen ve hash'i tutmayan uzak paketleri eler.
+- `clipsync.c` — izleyici iş parçacığı (300 ms) + gelen paket işleyicisi.
+  Yerel "oku + karar" ve uzak "karar + yaz" **aynı kilit** altında: aksi
+  halde izleyici, uygulanmak üzere olan metinden önceki eski içeriği
+  değişiklik sanıp geri gönderebilirdi.
+
+## 4b. Eşzamanlılık ve kapanış
+
+```
+ ana iş parçacığı (arayüz)      onay istemleri TEK TEK (ld_approval)
+   ▲ satırlar                        ▲ istek / karar
+ stdin okuyucu (detached)      işçi × N ── ld_transfer_serve_conn
+                                  ▲ pop
+ kabul iş parçacığı ── push ──▶ [ld_queue, sınırlı]
+ keşif iş parçacığı (UDP)      ClipSync izleyicisi
+```
+
+- `ld_queue` — sınırlı MPMC halka tampon (mutex + 2 koşul değişkeni,
+  zaman aşımlı push/pop, `close` tüm bekleyenleri uyandırır).
+- `ld_approval` — işçiler kendi kararlarını bekler (110 sn); arayüz FIFO
+  sırasıyla tek istem gösterir; geç yanıt `NOTFOUND`, kapanışta `cancel_all`.
+- Konsol çıktısı tek bir kilitle bütün satırlar halinde basılır; eşzamanlı
+  aktarımlar `\r` yerine ~2 sn'de bir adıyla etiketli ilerleme satırı yazar.
+- İptal: `ld_conn_t` bir iptal kancası taşır ve beklemeleri 200 ms'lik
+  dilimlerle yoklar. Windows'ta başka iş parçacığından `shutdown()`,
+  `select()`'te bekleyeni **uyandırmaz** (ölçüldü: 30 sn) — bu yüzden
+  asıl mekanizma kancadır.
+- Ctrl+C: Windows `SetConsoleCtrlHandler`, POSIX `sigaction`
+  (SIGINT/SIGTERM, `SA_RESTART` yok). İşleyici yalnız bayrak kaldırır;
+  ana iş parçacığı başlatma sırasının tersiyle durdurur: onaylar → sunucu
+  (aktarımlara `ERROR CANCELLED`, `.ldpart` silinir) → ClipSync → keşif
+  (`BYE`). Pencere kapatma olayında işleyici `ld_shutdown_done`'u bekler.
 
 ## 5. Derleme sistemi entegrasyonu
 
+Platform dosyaları dosya düzeyinde seçilir (koşullu derleme yerine):
+
 ```cmake
-add_library(ld_platform STATIC)
 if(WIN32)
-    target_sources(ld_platform PRIVATE
-        src/platform/win32/net.c src/platform/win32/thread.c
-        src/platform/win32/file.c src/platform/win32/clipboard.c)
-    target_link_libraries(ld_platform PUBLIC ws2_32 iphlpapi bcrypt user32)
+    add_library(ld_platform STATIC src/platform/win32/net.c
+        src/platform/win32/sys.c src/platform/win32/file.c src/platform/win32/clip.c)
+    target_link_libraries(ld_platform PUBLIC ws2_32 iphlpapi bcrypt shell32 user32)
 else()
     find_package(Threads REQUIRED)
-    target_sources(ld_platform PRIVATE
-        src/platform/posix/net.c src/platform/posix/thread.c
-        src/platform/posix/file.c)
+    add_library(ld_platform STATIC src/platform/posix/net.c
+        src/platform/posix/sys.c src/platform/posix/file.c src/platform/posix/clip.c)
     target_link_libraries(ld_platform PUBLIC Threads::Threads)
-    if(APPLE)
-        enable_language(OBJC)
-        target_sources(ld_platform PRIVATE src/platform/macos/clipboard.m)
-        target_link_libraries(ld_platform PUBLIC "-framework AppKit")
-    else()
-        target_sources(ld_platform PRIVATE src/platform/linux/clipboard.c)
-    endif()
 endif()
+# ld_core → ld_platform → ld_util (queue, approval) → ld_net → ld_clipboard → localdrop
 ```
 
 ## 6. Test stratejisi
 
 - `core/` (protokol, CRC32, SHA-256) saf C'dir → tüm platformlarda
-  aynı birim testleri; PROTOCOL.md §5 test vektörü + NIST SHA-256 vektörleri.
+  aynı birim testleri; PROTOCOL.md §6 test vektörü + NIST SHA-256 vektörleri.
 - PAL ağ fonksiyonları `127.0.0.1` üzerinde loopback testleriyle doğrulanır.
-- Pano testleri ortam gerektirdiği için ayrı (isteğe bağlı) hedefte.
+- Kuyruk, onay aracısı ve dedup saf birim testleriyle; işçi havuzu bir
+  bariyerle (N aktarım aynı anda accept'te buluşmadan ilerleyemez),
+  ClipSync iki dosya arka uçlu düğümle, kapanış gerçek bir Ctrl+C ile sınanır.
+- Gerçek pano testi kullanıcının panosunu değiştirdiği için isteğe bağlıdır
+  (`LD_TEST_CLIPBOARD=1`), önceki metni geri yükler.
 - CI hedefi: GitHub Actions matrisi — `windows-latest` (MSVC),
   `ubuntu-latest` (GCC + ASan/UBSan), `macos-latest` (Clang).
