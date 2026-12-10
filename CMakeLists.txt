@@ -65,17 +65,24 @@ endif()
 message(STATUS "LocalDrop platform: ${LD_PLATFORM}")
 
 # ---------------------------------------------------------------------------
-# Hedefler — kaynak dosyalar eklendikçe açılacak:
+# Hedefler
 #
-#   ld_platform  (STATIC) : src/platform/*      -> ws2_32 / Threads::Threads
 #   ld_core      (STATIC) : src/core/*          -> protokol, crc32, sha256
+#   ld_platform  (STATIC) : src/platform/*      -> ws2_32 / Threads::Threads
 #   ld_net       (STATIC) : src/net/*           -> discovery (UDP), transfer (TCP)
-#   ld_clipboard (STATIC) : src/clipboard/*     -> pano izleme / yazma
+#   ld_clipboard (STATIC) : src/clipboard/*     -> (Aşama 3)
 #   localdrop    (EXE)    : src/app/main.c
 #   tests/                : CTest ile birim testleri
 # ---------------------------------------------------------------------------
 
+add_library(ld_core STATIC
+    src/core/crc32.c
+    src/core/sha256.c
+    src/core/protocol.c)
+target_include_directories(ld_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ld_core PRIVATE ld_warnings)
+
 if(LD_BUILD_TESTS)
     enable_testing()
-    # add_subdirectory(tests)
+    add_subdirectory(tests)
 endif()
