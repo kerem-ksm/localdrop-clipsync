@@ -1,0 +1,118 @@
+/*
+ * platform.h — Platform Soyutlama Katmanı (PAL), bkz. docs/ARCHITECTURE.md.
+ *
+ * Bu başlık hiçbir OS başlığı içermez. Uygulamalar:
+ *   src/platform/win32/{net,sys,file}.c   (Winsock2 + Win32)
+ *   src/platform/posix/{net,sys,file}.c   (Linux + macOS)
+ * CMake hangisinin derleneceğini seçer.
+ *
+ * Kurallar:
+ *   - Tüm yollar ve metinler UTF-8'dir (Windows'ta içeride UTF-16'ya çevrilir).
+ *   - int döndüren fonksiyonlar LD_OK (0) veya negatif ld_err_t döndürür.
+ */
+#ifndef LD_PLATFORM_H
+#define LD_PLATFORM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+typedef uintptr_t ld_socket_t; /* SOCKET ile aynı genişlik */
+#define LD_INVALID_SOCKET ((ld_socket_t)~(uintptr_t)0)
+#else
+typedef int ld_socket_t;
+#define LD_INVALID_SOCKET (-1)
+#endif
+
+#define LD_IP_STRLEN 46 /* INET6_ADDRSTRLEN */
+
+/* ---- Ağ: başlatma ---------------------------------------------------- */
+
+int  ld_net_init(void);      /* Windows: WSAStartup; POSIX: SIGPIPE yok sayılır */
+void ld_net_shutdown(void);
+
+/* ---- TCP ------------------------------------------------------------- */
+
+/* port == 0 → işletim sistemi seçer; seçilen port bound_port'a yazılır. */
+ld_socket_t ld_tcp_listen(uint16_t port, int backlog, uint16_t *bound_port);
+ld_socket_t ld_tcp_accept(ld_socket_t ls, char ip[LD_IP_STRLEN], uint16_t *port);
+/* Zaman aşımlı bağlantı; dönen soket bloklayan moddadır. */
+ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms);
+
+/* ---- UDP multicast --------------------------------------------------- */
+
+/* group:port'a bağlanır (SO_REUSEADDR), gruba katılır, TTL=1, LOOP=1. */
+ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port);
+int  ld_udp_sendto(ld_socket_t s, const void *buf, size_t len,
+                   const char *ip, uint16_t port);
+/* >=0: alınan bayt; <0: hata. Çağırmadan önce ld_sock_wait ile bekleyin. */
+long ld_udp_recvfrom(ld_socket_t s, void *buf, size_t cap, char ip[LD_IP_STRLEN]);
+
+/* ---- Genel soket işlemleri ------------------------------------------- */
+
+typedef struct {
+    const void *base;
+    size_t      len;
+} ld_iovec_t;
+
+/* Tek bir sistem çağrısı: KISMİ yazabilir. >=0 yazılan bayt, <0 hata. */
+long ld_sock_send(ld_socket_t s, const void *buf, size_t len);
+long ld_sock_sendv(ld_socket_t s, const ld_iovec_t *iov, int iovcnt);
+/* Tek bir sistem çağrısı: KISMİ okuyabilir. >0 bayt, 0 = karşı taraf
+ * kapattı, <0 hata. */
+long ld_sock_recv(ld_socket_t s, void *buf, size_t len);
+/* 1 = hazır, 0 = zaman aşımı, <0 = hata. timeout_ms < 0 → sonsuz. */
+int  ld_sock_wait(ld_socket_t s, int want_write, int timeout_ms);
+void ld_sock_close(ld_socket_t s);
+int  ld_sock_last_error(void); /* ham OS hata kodu (yalnız günlük için) */
+
+/* ---- Zaman, rastgelelik, sistem -------------------------------------- */
+
+uint64_t ld_time_ms(void);     /* monoton saat */
+void     ld_sleep_ms(uint32_t ms);
+int      ld_random_bytes(void *buf, size_t len); /* kriptografik */
+int      ld_hostname(char *buf, size_t cap);     /* UTF-8 */
+
+/* Konsolu UTF-8'e ayarlar (Windows); POSIX'te no-op. */
+void ld_console_init(void);
+/* UTF-8 argv kopyası (Windows'ta GetCommandLineW'den). ld_argv_free ile
+ * serbest bırakılır. Hata durumunda NULL. */
+char **ld_argv_utf8(int argc, char **argv);
+void   ld_argv_free(int argc, char **argv);
+
+/* ---- İş parçacıkları ------------------------------------------------- */
+
+typedef struct ld_thread ld_thread_t;
+typedef struct ld_mutex  ld_mutex_t;
+
+int  ld_thread_start(ld_thread_t **out, void (*fn)(void *), void *arg);
+void ld_thread_join(ld_thread_t *t); /* bekler ve serbest bırakır */
+
+ld_mutex_t *ld_mutex_create(void);
+void ld_mutex_destroy(ld_mutex_t *m);
+void ld_mutex_lock(ld_mutex_t *m);
+void ld_mutex_unlock(ld_mutex_t *m);
+
+/* ---- Dosya sistemi (UTF-8 yollar) ------------------------------------ */
+
+typedef struct ld_file ld_file_t;
+
+int  ld_file_open_read(const char *path, ld_file_t **out, uint64_t *size,
+                       int64_t *mtime);
+/* Yalnız dosya yoksa oluşturur; varsa LD_ERR_EXISTS. */
+int  ld_file_create_excl(const char *path, ld_file_t **out);
+/* >=0 okunan bayt (0 = EOF), <0 hata. Tek çağrı kısmi okuyabilir. */
+long ld_file_read(ld_file_t *f, void *buf, size_t len);
+/* Tamamını yazar; LD_OK, LD_ERR_NOSPACE veya LD_ERR_IO. */
+int  ld_file_write_all(ld_file_t *f, const void *buf, size_t len);
+int  ld_file_sync(ld_file_t *f);
+void ld_file_close(ld_file_t *f);
+
+int ld_file_remove(const char *path);
+/* Hedef varsa üzerine yazmaz: LD_ERR_EXISTS. */
+int ld_file_rename_noreplace(const char *from, const char *to);
+int ld_path_exists(const char *path);  /* 1/0 */
+int ld_mkdir(const char *path);        /* zaten varsa LD_OK */
+int ld_disk_free(const char *dir, uint64_t *bytes);
+
+#endif /* LD_PLATFORM_H */

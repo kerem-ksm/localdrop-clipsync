@@ -82,6 +82,26 @@ add_library(ld_core STATIC
 target_include_directories(ld_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ld_core PRIVATE ld_warnings)
 
+# Platform katmanı: dosya düzeyinde seçim (bkz. docs/ARCHITECTURE.md §2)
+if(WIN32)
+    add_library(ld_platform STATIC
+        src/platform/win32/net.c
+        src/platform/win32/sys.c
+        src/platform/win32/file.c)
+    # Windows 7+ API'leri (inet_pton, GetTickCount64, SRWLOCK)
+    target_compile_definitions(ld_platform PUBLIC _WIN32_WINNT=0x0601)
+    target_link_libraries(ld_platform PUBLIC ws2_32 bcrypt shell32)
+else()
+    find_package(Threads REQUIRED)
+    add_library(ld_platform STATIC
+        src/platform/posix/net.c
+        src/platform/posix/sys.c
+        src/platform/posix/file.c)
+    target_link_libraries(ld_platform PUBLIC Threads::Threads)
+endif()
+target_include_directories(ld_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(ld_platform PRIVATE ld_warnings)
+
 if(LD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
