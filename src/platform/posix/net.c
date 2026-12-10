@@ -316,7 +316,9 @@ long ld_sock_sendv(ld_socket_t s, const ld_iovec_t *iov, int iovcnt)
     struct msghdr mh;
     memset(&mh, 0, sizeof mh);
     mh.msg_iov    = v;
-    mh.msg_iovlen = iovcnt;
+    /* Linux/glibc: size_t, macOS: int → alanın kendi tipine dönüştür
+     * (-Wsign-conversion / -Wconversion her iki platformda da temiz kalsın). */
+    mh.msg_iovlen = (__typeof__(mh.msg_iovlen))iovcnt;
     ssize_t r = sendmsg(s, &mh, MSG_NOSIGNAL);
     return r < 0 ? map_send_err() : (long)r;
 }
@@ -334,7 +336,7 @@ long ld_sock_recv(ld_socket_t s, void *buf, size_t len)
 
 int ld_sock_wait(ld_socket_t s, int want_write, int timeout_ms)
 {
-    return wait_fd(s, want_write ? POLLOUT : POLLIN, timeout_ms);
+    return wait_fd(s, (short)(want_write ? POLLOUT : POLLIN), timeout_ms);
 }
 
 /* ---- Arayüzler ------------------------------------------------------- */

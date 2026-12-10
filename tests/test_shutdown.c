@@ -15,6 +15,10 @@
  *
  * argv[1] = localdrop yürütülebilir dosyası, argv[2] = geçici klasör.
  */
+#if !defined(_WIN32)
+/* -std=c11 (uzantısız) glibc'de fork/kill/execl/waitpid'i gizler. */
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

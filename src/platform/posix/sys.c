@@ -100,15 +100,33 @@ void ld_argv_free(int argc, char **argv)
 /* ---- İş parçacıkları ------------------------------------------------- */
 
 struct ld_thread {
-    pthread_t t;
-    void (*fn)(void *);
-    void *arg;
+    pthread_t       t;
+    void          (*fn)(void *);
+    void           *arg;
+    pthread_mutex_t lk;       /* detached / done yarışı için */
+    int             detached; /* ld_thread_detach çağrıldı */
+    int             done;     /* fn döndü */
 };
 
+static void thread_free(ld_thread_t *t)
+{
+    pthread_mutex_destroy(&t->lk);
+    free(t);
+}
+
+/* Ayrılmış (detached) bir iş parçacığının tanımlayıcısını, hangisi sonra
+ * olursa (fn dönüşü ya da detach çağrısı) o serbest bırakır: sızıntı yok
+ * (LeakSanitizer temiz), çift free yok. */
 static void *thread_tramp(void *p)
 {
     ld_thread_t *t = p;
     t->fn(t->arg);
+    pthread_mutex_lock(&t->lk);
+    int detached = t->detached;
+    t->done      = 1;
+    pthread_mutex_unlock(&t->lk);
+    if (detached)
+        thread_free(t);
     return NULL;
 }
 
@@ -119,8 +137,12 @@ int ld_thread_start(ld_thread_t **out, void (*fn)(void *), void *arg)
         return LD_ERR_NOMEM;
     t->fn  = fn;
     t->arg = arg;
-    if (pthread_create(&t->t, NULL, thread_tramp, t) != 0) {
+    if (pthread_mutex_init(&t->lk, NULL) != 0) {
         free(t);
+        return LD_ERR_IO;
+    }
+    if (pthread_create(&t->t, NULL, thread_tramp, t) != 0) {
+        thread_free(t);
         return LD_ERR_IO;
     }
     *out = t;
@@ -132,7 +154,7 @@ void ld_thread_join(ld_thread_t *t)
     if (!t)
         return;
     pthread_join(t->t, NULL);
-    free(t);
+    thread_free(t);
 }
 
 struct ld_mutex {
@@ -165,8 +187,12 @@ void ld_thread_detach(ld_thread_t *t)
     if (!t)
         return;
     pthread_detach(t->t);
-    /* t, iş parçacığı fonksiyonu dönene dek trambolinde kullanılabilir;
-     * süreç ömrü boyunca tek seferlik olduğundan serbest bırakılmaz. */
+    pthread_mutex_lock(&t->lk);
+    int done    = t->done;
+    t->detached = 1;
+    pthread_mutex_unlock(&t->lk);
+    if (done)
+        thread_free(t); /* fn zaten döndü: tramp serbest bırakmayacak */
 }
 
 struct ld_cond {
