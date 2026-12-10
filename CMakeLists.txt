@@ -102,11 +102,15 @@ endif()
 target_include_directories(ld_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ld_platform PRIVATE ld_warnings)
 
+add_library(ld_util STATIC
+    src/util/queue.c)
+target_link_libraries(ld_util PUBLIC ld_core ld_platform PRIVATE ld_warnings)
+
 add_library(ld_net STATIC
     src/net/conn.c
     src/net/discovery.c
     src/net/transfer.c)
-target_link_libraries(ld_net PUBLIC ld_core ld_platform PRIVATE ld_warnings)
+target_link_libraries(ld_net PUBLIC ld_core ld_platform ld_util PRIVATE ld_warnings)
 
 add_executable(localdrop src/app/main.c)
 target_link_libraries(localdrop PRIVATE ld_net ld_warnings)

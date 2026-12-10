@@ -159,3 +159,74 @@ void ld_mutex_destroy(ld_mutex_t *m)
 
 void ld_mutex_lock(ld_mutex_t *m) { pthread_mutex_lock(&m->m); }
 void ld_mutex_unlock(ld_mutex_t *m) { pthread_mutex_unlock(&m->m); }
+
+void ld_thread_detach(ld_thread_t *t)
+{
+    if (!t)
+        return;
+    pthread_detach(t->t);
+    /* t, iş parçacığı fonksiyonu dönene dek trambolinde kullanılabilir;
+     * süreç ömrü boyunca tek seferlik olduğundan serbest bırakılmaz. */
+}
+
+struct ld_cond {
+    pthread_cond_t c;
+};
+
+ld_cond_t *ld_cond_create(void)
+{
+    ld_cond_t *c = malloc(sizeof *c);
+    if (!c)
+        return NULL;
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+#if !defined(__APPLE__)
+    /* Duvar saati değişikliklerinden etkilenmemek için monoton saat. */
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
+    int r = pthread_cond_init(&c->c, &attr);
+    pthread_condattr_destroy(&attr);
+    if (r != 0) {
+        free(c);
+        return NULL;
+    }
+    return c;
+}
+
+void ld_cond_destroy(ld_cond_t *c)
+{
+    if (!c)
+        return;
+    pthread_cond_destroy(&c->c);
+    free(c);
+}
+
+int ld_cond_wait(ld_cond_t *c, ld_mutex_t *m, int timeout_ms)
+{
+    if (timeout_ms < 0)
+        return pthread_cond_wait(&c->c, &m->m) == 0 ? LD_OK : LD_ERR_IO;
+
+    struct timespec ts;
+    int r;
+#if defined(__APPLE__)
+    /* macOS pthread_condattr_setclock sunmaz; göreli bekleme kullanılır. */
+    ts.tv_sec  = timeout_ms / 1000;
+    ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+    r = pthread_cond_timedwait_relative_np(&c->c, &m->m, &ts);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    r = pthread_cond_timedwait(&c->c, &m->m, &ts);
+#endif
+    if (r == 0)
+        return LD_OK;
+    return r == ETIMEDOUT ? LD_ERR_TIMEOUT : LD_ERR_IO;
+}
+
+void ld_cond_signal(ld_cond_t *c) { pthread_cond_signal(&c->c); }
+void ld_cond_broadcast(ld_cond_t *c) { pthread_cond_broadcast(&c->c); }

@@ -108,10 +108,25 @@ typedef struct ld_mutex  ld_mutex_t;
 int  ld_thread_start(ld_thread_t **out, void (*fn)(void *), void *arg);
 void ld_thread_join(ld_thread_t *t); /* bekler ve serbest bırakır */
 
+/* join edilemeyecek iş parçacıkları için (ör. iptal edilemeyen bloklayan
+ * konsol okuması). İş parçacığı süreç sonlanana dek çalışabilir. */
+void ld_thread_detach(ld_thread_t *t);
+
 ld_mutex_t *ld_mutex_create(void);
 void ld_mutex_destroy(ld_mutex_t *m);
 void ld_mutex_lock(ld_mutex_t *m);
 void ld_mutex_unlock(ld_mutex_t *m);
+
+/* Koşul değişkeni (Windows: CONDITION_VARIABLE, POSIX: pthread_cond_t).
+ * ld_cond_wait: m kilitliyken çağrılır; dönüşte yine kilitlidir.
+ * timeout_ms < 0 → sonsuz. LD_OK (uyandırıldı ya da sahte uyanma) veya
+ * LD_ERR_TIMEOUT. Çağıran koşulu her zaman bir döngüde yeniden denetlemelidir. */
+typedef struct ld_cond ld_cond_t;
+ld_cond_t *ld_cond_create(void);
+void ld_cond_destroy(ld_cond_t *c);
+int  ld_cond_wait(ld_cond_t *c, ld_mutex_t *m, int timeout_ms);
+void ld_cond_signal(ld_cond_t *c);
+void ld_cond_broadcast(ld_cond_t *c);
 
 /* ---- Dosya sistemi (UTF-8 yollar) ------------------------------------ */
 

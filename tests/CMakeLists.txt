@@ -19,3 +19,8 @@ add_executable(test_transfer test_transfer.c)
 target_link_libraries(test_transfer PRIVATE ld_net ld_warnings)
 add_test(NAME transfer COMMAND test_transfer "${LD_TEST_TMPDIR}")
 set_tests_properties(transfer PROPERTIES TIMEOUT 120)
+
+add_executable(test_queue test_queue.c)
+target_link_libraries(test_queue PRIVATE ld_util ld_warnings)
+add_test(NAME queue COMMAND test_queue)
+set_tests_properties(queue PROPERTIES TIMEOUT 60)

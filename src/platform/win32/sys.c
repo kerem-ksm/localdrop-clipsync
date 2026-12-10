@@ -121,6 +121,17 @@ void ld_thread_join(ld_thread_t *t)
     free(t);
 }
 
+void ld_thread_detach(ld_thread_t *t)
+{
+    if (!t)
+        return;
+    /* Tutamacı kapatmak iş parçacığını durdurmaz; t yapısı süreç sonuna
+     * kadar iş parçacığı tarafından kullanılabileceği için serbest
+     * bırakılmaz (tek seferlik, küçük). */
+    CloseHandle(t->h);
+    t->h = NULL;
+}
+
 struct ld_mutex {
     SRWLOCK lock;
 };
@@ -136,3 +147,28 @@ ld_mutex_t *ld_mutex_create(void)
 void ld_mutex_destroy(ld_mutex_t *m) { free(m); }
 void ld_mutex_lock(ld_mutex_t *m) { AcquireSRWLockExclusive(&m->lock); }
 void ld_mutex_unlock(ld_mutex_t *m) { ReleaseSRWLockExclusive(&m->lock); }
+
+struct ld_cond {
+    CONDITION_VARIABLE cv;
+};
+
+ld_cond_t *ld_cond_create(void)
+{
+    ld_cond_t *c = malloc(sizeof *c);
+    if (c)
+        InitializeConditionVariable(&c->cv);
+    return c;
+}
+
+void ld_cond_destroy(ld_cond_t *c) { free(c); }
+
+int ld_cond_wait(ld_cond_t *c, ld_mutex_t *m, int timeout_ms)
+{
+    DWORD ms = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
+    if (SleepConditionVariableSRW(&c->cv, &m->lock, ms, 0))
+        return LD_OK;
+    return GetLastError() == ERROR_TIMEOUT ? LD_ERR_TIMEOUT : LD_ERR_IO;
+}
+
+void ld_cond_signal(ld_cond_t *c) { WakeConditionVariable(&c->cv); }
+void ld_cond_broadcast(ld_cond_t *c) { WakeAllConditionVariable(&c->cv); }
