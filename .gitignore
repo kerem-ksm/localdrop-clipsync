@@ -1,0 +1,48 @@
+# Build çıktıları
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+Makefile.generated
+
+# Derlenmiş nesneler
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.out
+*.app/
+*.dSYM/
+
+# IDE / editör
+.vs/
+.vscode/
+.idea/
+*.swp
+*~
+*.user
+*.suo
+
+# İşletim sistemi
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Çalışma zamanı
+*.log
+received/
+*.ldpart
