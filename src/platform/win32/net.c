@@ -40,6 +40,12 @@ void ld_net_shutdown(void) { WSACleanup(); }
 
 int ld_sock_last_error(void) { return WSAGetLastError(); }
 
+void ld_sock_shutdown(ld_socket_t s)
+{
+    if (s != LD_INVALID_SOCKET)
+        shutdown(SOCK(s), SD_BOTH);
+}
+
 void ld_sock_close(ld_socket_t s)
 {
     if (s != LD_INVALID_SOCKET)

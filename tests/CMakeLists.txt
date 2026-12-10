@@ -24,3 +24,13 @@ add_executable(test_queue test_queue.c)
 target_link_libraries(test_queue PRIVATE ld_util ld_warnings)
 add_test(NAME queue COMMAND test_queue)
 set_tests_properties(queue PROPERTIES TIMEOUT 60)
+
+add_executable(test_approval test_approval.c)
+target_link_libraries(test_approval PRIVATE ld_util ld_warnings)
+add_test(NAME approval COMMAND test_approval)
+set_tests_properties(approval PROPERTIES TIMEOUT 60)
+
+add_executable(test_server test_server.c)
+target_link_libraries(test_server PRIVATE ld_net ld_warnings)
+add_test(NAME server COMMAND test_server "${LD_TEST_TMPDIR}")
+set_tests_properties(server PROPERTIES TIMEOUT 120)

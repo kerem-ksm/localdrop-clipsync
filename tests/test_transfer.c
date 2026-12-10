@@ -123,6 +123,7 @@ static void server_once(void *arg)
     o.on_done    = srv_done;
     o.user       = s;
     s->serve_result = ld_transfer_serve_conn(c, ip, &o);
+    ld_sock_close(c);
 }
 
 typedef struct {

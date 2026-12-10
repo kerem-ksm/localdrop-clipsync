@@ -55,6 +55,12 @@ void ld_net_shutdown(void) {}
 
 int ld_sock_last_error(void) { return errno; }
 
+void ld_sock_shutdown(ld_socket_t s)
+{
+    if (s != LD_INVALID_SOCKET)
+        shutdown(s, SHUT_RDWR);
+}
+
 void ld_sock_close(ld_socket_t s)
 {
     if (s != LD_INVALID_SOCKET)

@@ -18,16 +18,26 @@
 #include "core/protocol.h"
 #include "platform/platform.h"
 
+/* İptal kancası: fn(ctx) != 0 dönerse bekleyen G/Ç LD_ERR_CANCELLED ile
+ * biter. fn NULL ise iptal yoktur. En geç ~200 ms'de bir yoklanır. */
+typedef struct {
+    int (*fn)(void *ctx);
+    void *ctx;
+} ld_cancel_t;
+
 typedef struct {
     ld_socket_t s;
     uint32_t    tx_seq;
     uint8_t    *buf;
     size_t      cap;
     int         timeout_ms;
+    ld_cancel_t cancel;
 } ld_conn_t;
 
-int ld_send_all(ld_socket_t s, const ld_iovec_t *iov, int iovcnt, int timeout_ms);
-int ld_recv_all(ld_socket_t s, void *buf, size_t len, int timeout_ms);
+int ld_send_all(ld_socket_t s, const ld_iovec_t *iov, int iovcnt, int timeout_ms,
+                const ld_cancel_t *cancel);
+int ld_recv_all(ld_socket_t s, void *buf, size_t len, int timeout_ms,
+                const ld_cancel_t *cancel);
 
 void ld_conn_init(ld_conn_t *c, ld_socket_t s, int timeout_ms);
 /* Soketi kapatır ve tamponu serbest bırakır. Birden çok kez çağrılabilir. */

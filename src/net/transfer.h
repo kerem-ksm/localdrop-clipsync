@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "core/protocol.h"
+#include "net/conn.h"
 #include "platform/platform.h"
 
 #define LD_MAX_PATH 2048
@@ -54,6 +55,7 @@ typedef struct {
     int         accept_timeout_ms; /* ACK(FILE_META) için; 0 → 120000 (kullanıcı onayı) */
     ld_progress_fn progress;
     void       *user;
+    ld_cancel_t cancel;            /* ör. Ctrl+C ile gönderimi kes */
 } ld_send_opts_t;
 
 int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res);
@@ -73,11 +75,15 @@ typedef struct {
     ld_progress_fn progress;
     ld_done_fn   on_done;    /* her aktarım sonunda (başarılı/başarısız) */
     void        *user;
+    ld_cancel_t  cancel;     /* sunucu durdurulurken etkin aktarımları keser */
 } ld_recv_opts_t;
 
 /* Kabul edilmiş tek bir bağlantıya hizmet eder: el sıkışma, ardından karşı
  * taraf bağlantıyı kapatana dek FILE_META'larla başlayan aktarımlar.
- * Soketi her durumda kapatır. Karşı taraf düzgün kapattıysa LD_OK. */
+ * Soketi KAPATMAZ (sahibi çağırandır; bkz. server.c'deki kapanış sırası).
+ * Karşı taraf düzgün kapattıysa LD_OK.
+ * Callback'ler bu fonksiyonu çağıran iş parçacığında çalışır; birden çok
+ * işçi aynı opts ile eşzamanlı çağırabilir → callback'ler thread-safe olmalı. */
 int ld_transfer_serve_conn(ld_socket_t s, const char *peer_ip, const ld_recv_opts_t *o);
 
 #endif /* LD_NET_TRANSFER_H */

@@ -1,12 +1,13 @@
 /*
  * main.c — LocalDrop komut satırı arayüzü.
  *
- *   localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes]
+ *   localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes] [--workers N]
  *   localdrop peers  [--wait SN]
  *   localdrop send   <dosya> --to <ad | ip[:port]>
  */
 #include <inttypes.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,8 +16,11 @@
 #include "core/protocol.h"
 #include "core/sha256.h"
 #include "net/discovery.h"
+#include "net/server.h"
 #include "net/transfer.h"
 #include "platform/platform.h"
+#include "util/approval.h"
+#include "util/queue.h"
 
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_iface = NULL; /* --iface: yerel IPv4 adresi */
@@ -95,12 +99,44 @@ static void print_result_error(const ld_transfer_result_t *r)
         printf("  ✗ hata: %s\n", ld_strerror(r->status));
 }
 
+/* ---- Thread-safe konsol çıktısı ------------------------------------- */
+
+/* Eşzamanlı işçiler aynı anda yazdığında satırlar birbirine girmesin diye
+ * her çıktı tek bir kilit altında, bütün satırlar halinde basılır. */
+static ld_mutex_t *g_log = NULL;
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static void log_line(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    if (g_log)
+        ld_mutex_lock(g_log);
+    vprintf(fmt, ap);
+    fflush(stdout);
+    if (g_log)
+        ld_mutex_unlock(g_log);
+    va_end(ap);
+}
+
 /* ---- listen ---------------------------------------------------------- */
 
+#define APPROVAL_TIMEOUT_MS 110000 /* gönderenin 120 sn'lik ACK süresinin altında */
+
 typedef struct {
-    int        auto_yes;
-    progress_t prog;
+    int            auto_yes;
+    ld_approval_t *approval;
 } listen_ctx_t;
+
+/* Her aktarım tek bir işçi iş parçacığında baştan sona yürür; bu yüzden
+ * aktarım başına durum (ad, hız ölçümü) iş parçacığına yerel tutulabilir. */
+typedef struct {
+    char     name[LD_MAX_NAME + 1];
+    uint64_t start_ms, last_ms;
+} recv_track_t;
+static _Thread_local recv_track_t t_recv;
 
 static void on_peer(void *user, ld_peer_event_t ev, const ld_peer_t *p)
 {
@@ -109,66 +145,199 @@ static void on_peer(void *user, ld_peer_event_t ev, const ld_peer_t *p)
                      : ev == LD_PEER_UPDATED ? "~ güncellendi"
                      : ev == LD_PEER_LEFT    ? "- ayrıldı"
                                              : "- zaman aşımı";
-    printf("[keşif] %s: %s (%s:%u)\n", what, p->name, p->ip, p->tcp_port);
-    fflush(stdout);
+    log_line("[keşif] %s: %s (%s:%u)\n", what, p->name, p->ip, p->tcp_port);
 }
 
+/* İşçi iş parçacığında çalışır. stdin'e asla dokunmaz: kararı onay
+ * aracısından (ana iş parçacığı) bekler. */
 static int on_accept(void *user, const char *peer, const char *ip, const ld_file_meta_t *m)
 {
     listen_ctx_t *c = user;
     char sz[32];
     human_size(m->file_size, sz, sizeof sz);
-    printf("\n[gelen] %s (%s) → \"%s\" (%s)\n", peer, ip, m->name, sz);
+    snprintf(t_recv.name, sizeof t_recv.name, "%s", m->name);
+    int ok = 1;
     if (c->auto_yes) {
-        printf("  otomatik kabul (--yes)\n");
+        log_line("[gelen] %s (%s) → \"%s\" (%s) — otomatik kabul (--yes)\n", peer, ip, m->name, sz);
     } else {
-        printf("  Kabul edilsin mi? [e/H]: ");
-        fflush(stdout);
-        char line[16];
-        if (!fgets(line, sizeof line, stdin) || (line[0] != 'e' && line[0] != 'E' &&
-                                                  line[0] != 'y' && line[0] != 'Y')) {
-            printf("  reddedildi\n");
-            return 0;
-        }
+        ld_approval_req_t req;
+        memset(&req, 0, sizeof req);
+        snprintf(req.peer, sizeof req.peer, "%s", peer);
+        snprintf(req.ip, sizeof req.ip, "%s", ip);
+        snprintf(req.file, sizeof req.file, "%s", m->name);
+        req.size = m->file_size;
+        ok = ld_approval_request(c->approval, &req, APPROVAL_TIMEOUT_MS);
+        if (!ok)
+            log_line("  ✗ reddedildi: %s\n", m->name);
     }
-    c->prog.start_ms = c->prog.last_ms = ld_time_ms();
-    return 1;
+    t_recv.start_ms = t_recv.last_ms = ld_time_ms();
+    return ok;
+}
+
+/* Eşzamanlı aktarımlarda '\r' ile tek satır güncellemek çakışır: her
+ * aktarım ~2 sn'de bir, adıyla etiketli tam bir satır basar. */
+static void on_recv_progress(void *user, uint64_t done, uint64_t total)
+{
+    (void)user;
+    uint64_t now = ld_time_ms();
+    if (done == total || now - t_recv.last_ms < 2000)
+        return;
+    t_recv.last_ms = now;
+    double secs = (double)(now - t_recv.start_ms) / 1000.0;
+    double mbps = secs > 0 ? (double)done / (1024.0 * 1024.0) / secs : 0.0;
+    char a[32], b[32];
+    human_size(done, a, sizeof a);
+    human_size(total, b, sizeof b);
+    log_line("  [%s] %5.1f%%  %s / %s  %.1f MiB/s\n", t_recv.name,
+             total ? 100.0 * (double)done / (double)total : 100.0, a, b, mbps);
 }
 
 static void on_done(void *user, const ld_transfer_result_t *r)
 {
     (void)user;
     if (r->status == LD_OK) {
-        char hex[65];
+        char hex[65], sz[32];
         ld_sha256_hex(r->sha256, hex);
-        printf("  ✓ kaydedildi: %s\n    SHA-256: %s\n", r->saved_path, hex);
-    } else if (!(r->status == LD_ERR_REMOTE && r->remote_code == LD_E_REJECTED)) {
-        print_result_error(r);
+        human_size(r->bytes, sz, sizeof sz);
+        double secs = (double)(ld_time_ms() - t_recv.start_ms) / 1000.0;
+        log_line("  ✓ kaydedildi: %s (%s, %.2f sn)\n    SHA-256: %s\n", r->saved_path, sz, secs, hex);
+    } else if (r->status == LD_ERR_REMOTE) {
+        if (r->remote_code != LD_E_REJECTED)
+            log_line("  ✗ %s: karşı taraf hata bildirdi: %s%s%s\n", r->file_name,
+                     ld_error_code_name(r->remote_code), r->remote_msg[0] ? " — " : "",
+                     r->remote_msg);
+    } else {
+        log_line("  ✗ %s: %s\n", r->file_name, ld_strerror(r->status));
     }
-    fflush(stdout);
 }
 
-static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto_yes)
+/* stdin okuyucu: fgets bloklar ve taşınabilir biçimde kesilemez; bu yüzden
+ * ayrı (detached) bir iş parçacığında satırları kuyruğa aktarır. Ana
+ * iş parçacığı kuyruktan zaman aşımıyla okur ve Ctrl+C'yi kaçırmaz.
+ * Kuyruk bilerek hiç yok edilmez: okuyucu süreç sonuna dek fgets'te
+ * kalabilir (işletim sistemi süreç çıkışında temizler). */
+static void stdin_reader(void *arg)
+{
+    ld_queue_t *q = arg;
+    char buf[256];
+    while (fgets(buf, sizeof buf, stdin)) {
+        size_t n = strlen(buf) + 1;
+        char *s = malloc(n);
+        if (!s)
+            continue;
+        memcpy(s, buf, n);
+        if (ld_queue_push(q, s, -1) != LD_OK) {
+            free(s);
+            break;
+        }
+    }
+    ld_queue_close(q); /* EOF: bundan sonraki istemler reddedilir */
+}
+
+static int is_yes(const char *s)
+{
+    return s[0] == 'e' || s[0] == 'E' || s[0] == 'y' || s[0] == 'Y';
+}
+
+static int listen_cancelled(void *ctx)
+{
+    (void)ctx;
+    return g_stop != 0;
+}
+
+/* Ana (arayüz) iş parçacığı: onay isteklerini TEK TEK gösterir. */
+static void approval_ui_loop(ld_approval_t *appr, ld_queue_t *lines)
+{
+    while (!g_stop) {
+        ld_approval_req_t q;
+        if (ld_approval_next(appr, &q, 200) != LD_OK)
+            continue;
+
+        /* Not: önceden yazılmış satırlar bilerek atılmaz; yanıtlar istem
+         * sırasıyla tüketilir (ör. printf 'e\nh\n' | localdrop listen). */
+        if (!lines || (ld_queue_is_closed(lines) && ld_queue_size(lines) == 0)) {
+            ld_approval_answer(appr, q.id, 0);
+            log_line("[onay] stdin kapalı, \"%s\" reddedildi (--yes kullanın)\n", q.file);
+            continue;
+        }
+
+        char sz[32];
+        human_size(q.size, sz, sizeof sz);
+        log_line("\n[onay #%" PRIu64 "] %s (%s) → \"%s\" (%s)\n  Kabul edilsin mi? [e/H]: ",
+                 q.id, q.peer, q.ip, q.file, sz);
+
+        int answered = 0, accept = 0;
+        while (!g_stop && ld_approval_is_pending(appr, q.id)) {
+            void *ln;
+            int pr = ld_queue_pop(lines, &ln, 200);
+            if (pr == LD_ERR_TIMEOUT)
+                continue;
+            if (pr == LD_OK) {
+                accept = is_yes(ln);
+                free(ln);
+                answered = 1;
+            }
+            break; /* yanıt geldi ya da stdin kapandı */
+        }
+        if (g_stop)
+            break;
+        if (!answered) {
+            if (ld_approval_is_pending(appr, q.id))
+                ld_approval_answer(appr, q.id, 0); /* stdin kapandı */
+            else
+                log_line("\n  onay süresi doldu: \"%s\" reddedildi\n", q.file);
+        } else if (ld_approval_answer(appr, q.id, accept) != LD_OK) {
+            log_line("  (geç yanıt: \"%s\" için onay süresi dolmuştu)\n", q.file);
+        } else {
+            log_line("  %s: %s\n", accept ? "kabul edildi" : "reddedildi", q.file);
+        }
+    }
+}
+
+static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto_yes, int workers)
 {
     if (ld_mkdir(dir) != LD_OK) {
         fprintf(stderr, "İndirme klasörü oluşturulamadı: %s\n", dir);
         return 1;
     }
-    uint16_t bound = 0;
-    ld_socket_t ls = ld_tcp_listen(g_iface, port, 8, &bound);
-    if (ls == LD_INVALID_SOCKET) {
-        fprintf(stderr, "TCP %u portu dinlenemiyor (kullanımda olabilir; --port deneyin)\n", port);
+
+    ld_identity_t self;
+    make_identity(&self, name, port); /* port ≥ 1: bağlanan port bununla aynı */
+
+    listen_ctx_t ctx = { auto_yes, ld_approval_create() };
+    g_log = ld_mutex_create();
+    if (!ctx.approval || !g_log) {
+        fprintf(stderr, "Bellek yetersiz\n");
+        ld_approval_destroy(ctx.approval);
         return 1;
     }
 
-    ld_identity_t self;
-    make_identity(&self, name, bound);
+    ld_server_config_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.bind_ip          = g_iface;
+    sc.port             = port;
+    sc.workers          = workers;
+    sc.recv.self        = &self;
+    sc.recv.dir         = dir;
+    sc.recv.accept      = on_accept;
+    sc.recv.progress    = on_recv_progress;
+    sc.recv.on_done     = on_done;
+    sc.recv.user        = &ctx;
+    sc.recv.cancel.fn   = listen_cancelled;
+
+    ld_server_t *srv = NULL;
+    int rc = ld_server_start(&sc, &srv);
+    if (rc != LD_OK) {
+        fprintf(stderr, "TCP %u portu dinlenemiyor (kullanımda olabilir; --port deneyin)\n", port);
+        ld_approval_destroy(ctx.approval);
+        return 1;
+    }
 
     ld_discovery_config_t dc;
     memset(&dc, 0, sizeof dc);
     memcpy(dc.device_id, self.device_id, LD_DEVICE_ID_SIZE);
     strcpy(dc.name, self.name);
-    dc.tcp_port = bound;
+    dc.tcp_port = ld_server_port(srv);
     dc.caps     = LD_CAP_FILE;
     dc.on_event = on_peer;
     dc.iface    = g_iface;
@@ -176,39 +345,30 @@ static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto
     if (ld_discovery_start(&dc, &disc) != LD_OK)
         fprintf(stderr, "Uyarı: multicast keşif başlatılamadı; yalnız IP ile ulaşılabilir.\n");
 
-    printf("LocalDrop dinliyor: \"%s\"  TCP %u  →  %s\n", self.name, bound, dir);
-    printf("Keşif: %s:%u  arayüz: %s   (çıkmak için Ctrl+C)\n", LD_DISCOVERY_GROUP,
-           LD_DISCOVERY_PORT, g_iface ? g_iface : "varsayılan");
-    fflush(stdout);
+    log_line("LocalDrop dinliyor: \"%s\"  TCP %u  →  %s  (%d eşzamanlı aktarım)\n", self.name,
+             ld_server_port(srv), dir, workers ? workers : LD_SERVER_DEFAULT_WORKERS);
+    log_line("Keşif: %s:%u  arayüz: %s   (çıkmak için Ctrl+C)\n", LD_DISCOVERY_GROUP,
+             LD_DISCOVERY_PORT, g_iface ? g_iface : "varsayılan");
 
-    listen_ctx_t ctx = { auto_yes, { 0, 0 } };
-    ld_recv_opts_t ro;
-    memset(&ro, 0, sizeof ro);
-    ro.self     = &self;
-    ro.dir      = dir;
-    ro.accept   = on_accept;
-    ro.progress = on_progress;
-    ro.on_done  = on_done;
-    ro.user     = &ctx;
-    ctx.prog.start_ms = ld_time_ms();
-
-    while (!g_stop) {
-        int w = ld_sock_wait(ls, 0, 500);
-        if (w <= 0)
-            continue;
-        char ip[LD_IP_STRLEN];
-        ld_socket_t s = ld_tcp_accept(ls, ip, NULL);
-        if (s == LD_INVALID_SOCKET)
-            continue;
-        /* ro.user'daki ilerleme sayacı on_accept'te sıfırlanır. */
-        int r = ld_transfer_serve_conn(s, ip, &ro);
-        if (r != LD_OK)
-            printf("[bağlantı] %s: %s\n", ip, ld_strerror(r));
+    ld_queue_t *lines = NULL;
+    if (!auto_yes) {
+        ld_thread_t *rt = NULL;
+        lines = ld_queue_create(16);
+        if (lines && ld_thread_start(&rt, stdin_reader, lines) == LD_OK)
+            ld_thread_detach(rt);
+        else
+            lines = NULL; /* (bilerek sızdırılır; bkz. stdin_reader) */
     }
 
-    printf("\nKapatılıyor…\n");
-    ld_discovery_stop(disc); /* BYE gönderir */
-    ld_sock_close(ls);
+    approval_ui_loop(ctx.approval, lines);
+    while (!g_stop) /* --yes: arayüz döngüsü yalnız beklemek içindir */
+        ld_sleep_ms(200);
+
+    log_line("\nKapatılıyor…\n");
+    ld_approval_cancel_all(ctx.approval); /* onay bekleyen işçiler serbest */
+    ld_server_stop(srv);                  /* etkin aktarımlar kesilir, .ldpart silinir */
+    ld_discovery_stop(disc);              /* BYE gönderir */
+    ld_approval_destroy(ctx.approval);
     return 0;
 }
 
@@ -342,9 +502,10 @@ static void usage(void)
 {
     printf("LocalDrop & ClipSync — yerel ağda dosya aktarımı\n\n"
            "Kullanım:\n"
-           "  localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes]\n"
+           "  localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes] [--workers N]\n"
            "      Gelen dosyaları kabul et ve ağda görünür ol.\n"
            "      Varsayılan: --port %u --dir ./received, her dosya için onay sorulur.\n"
+           "      Aktarımlar eşzamanlı işlenir (varsayılan 4 işçi); onay istemleri sırayla sorulur.\n"
            "  localdrop peers [--wait SN]\n"
            "      Ağdaki aktif cihazları listele (varsayılan 3 sn).\n"
            "  localdrop send <dosya> --to <ad | ip[:port]>\n"
@@ -383,6 +544,7 @@ static int run(int argc, char **argv)
     const char *name = NULL, *dir = "received", *to = NULL, *file = NULL;
     long port = LD_DEFAULT_TCP_PORT, wait_s = 3;
     int yes = 0;
+    long workers = 0;
 
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
@@ -393,6 +555,7 @@ static int run(int argc, char **argv)
         else if (!strcmp(a, "--iface") && has_val) g_iface = argv[++i];
         else if (!strcmp(a, "--port") && has_val)  port = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--wait") && has_val)  wait_s = strtol(argv[++i], NULL, 10);
+        else if (!strcmp(a, "--workers") && has_val) workers = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--yes") || !strcmp(a, "-y")) yes = 1;
         else if (a[0] != '-' && !file)             file = a;
         else {
@@ -405,6 +568,10 @@ static int run(int argc, char **argv)
         fprintf(stderr, "Geçersiz port\n");
         return 1;
     }
+    if (workers < 0 || workers > LD_SERVER_MAX_WORKERS) {
+        fprintf(stderr, "--workers 1..%d olmalı\n", LD_SERVER_MAX_WORKERS);
+        return 1;
+    }
     if (wait_s < 1 || wait_s > 600)
         wait_s = 3;
     if (g_iface && !ld_ipv4_valid(g_iface)) {
@@ -415,7 +582,7 @@ static int run(int argc, char **argv)
     if (!strcmp(cmd, "ifaces"))
         return cmd_ifaces();
     if (!strcmp(cmd, "listen"))
-        return cmd_listen(name, (uint16_t)port, dir, yes);
+        return cmd_listen(name, (uint16_t)port, dir, yes, (int)workers);
     if (!strcmp(cmd, "peers"))
         return cmd_peers((int)wait_s);
     if (!strcmp(cmd, "send")) {

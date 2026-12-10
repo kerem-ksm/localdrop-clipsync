@@ -84,6 +84,10 @@ long ld_sock_recv(ld_socket_t s, void *buf, size_t len);
 /* 1 = hazır, 0 = zaman aşımı, <0 = hata. timeout_ms < 0 → sonsuz. */
 int  ld_sock_wait(ld_socket_t s, int want_write, int timeout_ms);
 void ld_sock_close(ld_socket_t s);
+/* Her iki yönü kapatır (shutdown); başka bir iş parçacığında bu sokette
+ * bloklanmış recv/send/wait çağrılarını hemen döndürür. Soketi serbest
+ * bırakmaz: ld_sock_close yine gerekir. */
+void ld_sock_shutdown(ld_socket_t s);
 int  ld_sock_last_error(void); /* ham OS hata kodu (yalnız günlük için) */
 
 /* ---- Zaman, rastgelelik, sistem -------------------------------------- */

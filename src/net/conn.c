@@ -6,9 +6,38 @@
 #include "core/crc32.h"
 #include "core/error.h"
 
-#define MAX_IOV 4
+#define MAX_IOV  4
+#define SLICE_MS 200 /* iptal kancası en geç bu aralıkla denetlenir */
 
-int ld_send_all(ld_socket_t s, const ld_iovec_t *iov_in, int iovcnt, int timeout_ms)
+/* Soket hazır olana, boşta kalma süresi dolana veya iptal edilene dek bekler.
+ * Not: Windows'ta başka bir iş parçacığından yapılan shutdown(), select()'te
+ * bekleyeni uyandırmaz; bu yüzden iptal, dilimli bekleme ile yoklanır. */
+static int wait_ready(ld_socket_t s, int want_write, int timeout_ms, const ld_cancel_t *cx)
+{
+    const int has_cancel = cx && cx->fn;
+    uint64_t deadline = timeout_ms >= 0 ? ld_time_ms() + (uint64_t)timeout_ms : 0;
+    for (;;) {
+        if (has_cancel && cx->fn(cx->ctx))
+            return LD_ERR_CANCELLED;
+        int slice = has_cancel ? SLICE_MS : timeout_ms;
+        if (timeout_ms >= 0) {
+            uint64_t now = ld_time_ms();
+            if (now >= deadline)
+                return LD_ERR_TIMEOUT;
+            uint64_t left = deadline - now;
+            if (slice < 0 || left < (uint64_t)slice)
+                slice = (int)left;
+        }
+        int w = ld_sock_wait(s, want_write, slice);
+        if (w < 0)
+            return LD_ERR_IO;
+        if (w == 1)
+            return LD_OK;
+    }
+}
+
+int ld_send_all(ld_socket_t s, const ld_iovec_t *iov_in, int iovcnt, int timeout_ms,
+                const ld_cancel_t *cancel)
 {
     if (iovcnt <= 0 || iovcnt > MAX_IOV)
         return LD_ERR_ARG;
@@ -26,11 +55,9 @@ int ld_send_all(ld_socket_t s, const ld_iovec_t *iov_in, int iovcnt, int timeout
         if (first == iovcnt)
             return LD_OK;
 
-        int w = ld_sock_wait(s, 1, timeout_ms);
-        if (w < 0)
-            return LD_ERR_IO;
-        if (w == 0)
-            return LD_ERR_TIMEOUT;
+        int w = wait_ready(s, 1, timeout_ms, cancel);
+        if (w != LD_OK)
+            return w;
 
         long n = ld_sock_sendv(s, iov + first, iovcnt - first);
         if (n < 0)
@@ -52,15 +79,14 @@ int ld_send_all(ld_socket_t s, const ld_iovec_t *iov_in, int iovcnt, int timeout
     }
 }
 
-int ld_recv_all(ld_socket_t s, void *buf, size_t len, int timeout_ms)
+int ld_recv_all(ld_socket_t s, void *buf, size_t len, int timeout_ms,
+                const ld_cancel_t *cancel)
 {
     uint8_t *p = (uint8_t *)buf;
     while (len > 0) {
-        int w = ld_sock_wait(s, 0, timeout_ms);
-        if (w < 0)
-            return LD_ERR_IO;
-        if (w == 0)
-            return LD_ERR_TIMEOUT;
+        int w = wait_ready(s, 0, timeout_ms, cancel);
+        if (w != LD_OK)
+            return w;
         long n = ld_sock_recv(s, p, len);
         if (n == 0)
             return LD_ERR_CLOSED;
@@ -111,7 +137,7 @@ int ld_conn_send(ld_conn_t *c, uint8_t type, const void *a, size_t alen,
     ld_header_encode(hdr, &h);
 
     ld_iovec_t iov[3] = { { hdr, sizeof hdr }, { a, alen }, { b, blen } };
-    int r = ld_send_all(c->s, iov, 3, c->timeout_ms);
+    int r = ld_send_all(c->s, iov, 3, c->timeout_ms, &c->cancel);
     if (r == LD_OK) {
         if (seq_out)
             *seq_out = c->tx_seq;
@@ -123,7 +149,7 @@ int ld_conn_send(ld_conn_t *c, uint8_t type, const void *a, size_t alen,
 int ld_conn_recv(ld_conn_t *c, ld_header_t *h, const uint8_t **payload, int timeout_ms)
 {
     uint8_t hdr[LD_HEADER_SIZE];
-    int r = ld_recv_all(c->s, hdr, sizeof hdr, timeout_ms);
+    int r = ld_recv_all(c->s, hdr, sizeof hdr, timeout_ms, &c->cancel);
     if (r != LD_OK)
         return r;
     /* Uzunluk, bellek ayırmadan ÖNCE doğrulanır (header CRC + üst sınır). */
@@ -145,7 +171,7 @@ int ld_conn_recv(ld_conn_t *c, ld_header_t *h, const uint8_t **payload, int time
     }
 
     if (h->payload_len) {
-        r = ld_recv_all(c->s, c->buf, h->payload_len, c->timeout_ms);
+        r = ld_recv_all(c->s, c->buf, h->payload_len, c->timeout_ms, &c->cancel);
         if (r != LD_OK)
             return r;
     }

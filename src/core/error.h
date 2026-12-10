@@ -16,7 +16,10 @@ typedef enum {
     LD_ERR_HASH      = -8,  /* SHA-256 uyuşmazlığı                */
     LD_ERR_NOSPACE   = -9,  /* diskte yer yok                     */
     LD_ERR_EXISTS    = -10, /* dosya zaten var                    */
-    LD_ERR_NOTFOUND  = -11  /* bulunamadı (dosya, eş …)           */
+    LD_ERR_NOTFOUND  = -11, /* bulunamadı (dosya, eş …)           */
+    LD_ERR_CANCELLED = -12, /* yerel iptal (kapanış)              */
+    LD_ERR_TOOBIG    = -13, /* boyut sınırı aşıldı                */
+    LD_ERR_NOTSUP    = -14  /* bu platformda desteklenmiyor       */
 } ld_err_t;
 
 static inline const char *ld_strerror(int err)
@@ -34,6 +37,9 @@ static inline const char *ld_strerror(int err)
     case LD_ERR_NOSPACE:  return "diskte yer yok";
     case LD_ERR_EXISTS:   return "dosya zaten var";
     case LD_ERR_NOTFOUND: return "bulunamadı";
+    case LD_ERR_CANCELLED: return "iptal edildi";
+    case LD_ERR_TOOBIG:   return "boyut sınırı aşıldı";
+    case LD_ERR_NOTSUP:   return "desteklenmiyor";
     default:              return "bilinmeyen hata";
     }
 }

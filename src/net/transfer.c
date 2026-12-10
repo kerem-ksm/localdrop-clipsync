@@ -88,8 +88,25 @@ static int wait_reply(ld_conn_t *c, uint8_t acked_type, uint32_t seq, uint64_t t
 
 /* Gönderim başarısız olduysa (karşı taraf kapattıysa) muhtemelen önce bir
  * ERROR göndermiştir: nedenini kullanıcıya gösterebilmek için kısaca dene. */
+/* Yerel iptalde (Ctrl+C / sunucu durdurma) karşı tarafa nedenini bildir.
+ * İptal kancası kapatılarak ve kısa zaman aşımıyla, en iyi çaba (best effort). */
+static void notify_cancel(ld_conn_t *c, uint64_t tid, uint8_t ref_type)
+{
+    if (c->s == LD_INVALID_SOCKET)
+        return;
+    ld_cancel_t saved = c->cancel;
+    int saved_tmo     = c->timeout_ms;
+    c->cancel.fn  = NULL;
+    c->timeout_ms = 1000;
+    ld_conn_send_error(c, tid, ref_type, LD_E_CANCELLED, "karşı taraf kapanıyor");
+    c->cancel     = saved;
+    c->timeout_ms = saved_tmo;
+}
+
 static int explain_send_failure(ld_conn_t *c, int err, ld_transfer_result_t *res)
 {
+    if (err == LD_ERR_CANCELLED)
+        return err;
     ld_header_t h;
     const uint8_t *p;
     if (ld_conn_recv(c, &h, &p, 500) == LD_OK && h.type == LD_PKT_ERROR)
@@ -123,6 +140,8 @@ int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res)
     uint8_t   *buf = NULL;
     ld_conn_t  c;
     ld_conn_init(&c, LD_INVALID_SOCKET, timeout);
+    c.cancel = o->cancel;
+    uint64_t tid = 0; /* done: etiketinde güvenle kullanılabilir */
     int r;
 
     /* Yerel doğrulamalar ağa çıkmadan önce. */
@@ -149,6 +168,7 @@ int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res)
     }
     if ((r = ld_random_bytes(&meta.transfer_id, sizeof meta.transfer_id)) != LD_OK)
         goto done;
+    tid = meta.transfer_id;
 
     buf = malloc(csz);
     if (!buf) {
@@ -231,6 +251,8 @@ int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res)
     r = wait_reply(&c, LD_PKT_FILE_END, seq, meta.transfer_id, timeout, res);
 
 done:
+    if (r == LD_ERR_CANCELLED)
+        notify_cancel(&c, tid, LD_PKT_FILE_CHUNK);
     res->status = r;
     ld_conn_close(&c);
     free(buf);
@@ -449,6 +471,8 @@ static int receive_one(ld_conn_t *c, const ld_header_t *mh, const uint8_t *mp,
     }
 
 fail:
+    if (r == LD_ERR_CANCELLED)
+        notify_cancel(c, meta.transfer_id, LD_PKT_FILE_CHUNK);
     ld_file_close(f);
     if (part[0])
         ld_file_remove(part);
@@ -462,6 +486,7 @@ int ld_transfer_serve_conn(ld_socket_t s, const char *peer_ip, const ld_recv_opt
 {
     ld_conn_t c;
     ld_conn_init(&c, s, o->timeout_ms ? o->timeout_ms : DEFAULT_TIMEOUT_MS);
+    c.cancel = o->cancel;
     char peer_name[LD_MAX_DEVICE_NAME + 1] = "";
 
     int r = handshake(&c, o->self, peer_name);
@@ -482,6 +507,7 @@ int ld_transfer_serve_conn(ld_socket_t s, const char *peer_ip, const ld_recv_opt
         }
         r = receive_one(&c, &h, p, peer_name, peer_ip, o);
     }
+    c.s = LD_INVALID_SOCKET; /* soket çağıranındır: yalnız tamponu bırak */
     ld_conn_close(&c);
     return r;
 }
