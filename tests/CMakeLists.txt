@@ -49,3 +49,10 @@ add_executable(test_clipsync test_clipsync.c)
 target_link_libraries(test_clipsync PRIVATE ld_clipboard ld_warnings)
 add_test(NAME clipsync COMMAND test_clipsync "${LD_TEST_TMPDIR}")
 set_tests_properties(clipsync PROPERTIES TIMEOUT 60)
+
+# Gerçek Ctrl+C (Windows: konsol olayı, POSIX: SIGINT) ile temiz kapanış.
+add_executable(test_shutdown test_shutdown.c)
+target_link_libraries(test_shutdown PRIVATE ld_net ld_warnings)
+add_dependencies(test_shutdown localdrop)
+add_test(NAME shutdown COMMAND test_shutdown "$<TARGET_FILE:localdrop>" "${LD_TEST_TMPDIR}")
+set_tests_properties(shutdown PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

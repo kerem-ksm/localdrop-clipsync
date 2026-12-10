@@ -155,6 +155,24 @@ int ld_mkdir(const char *path);        /* zaten varsa LD_OK */
 int ld_disk_free(const char *dir, uint64_t *bytes);
 
 
+
+/* ---- Temiz kapanış (Ctrl+C) ------------------------------------------ */
+/*
+ * ld_shutdown_install: Windows'ta SetConsoleCtrlHandler (Ctrl+C, Ctrl+Break,
+ *   konsol penceresini kapatma, oturum kapatma), POSIX'te SIGINT/SIGTERM için
+ *   sigaction (SA_RESTART YOK: bloklayan çağrılar EINTR ile döner).
+ *   İşleyici yalnız bir bayrak kaldırır; asıl temizlik ana iş parçacığında.
+ * ld_shutdown_requested: bayrak (her iş parçacığından okunabilir).
+ * ld_shutdown_request: programatik istek (testler, iç hatalar).
+ * ld_shutdown_done: temizlik bitti. Windows'ta pencere kapatma olayında
+ *   işletim sistemi işleyici döner dönmez süreci sonlandırır; işleyici bu
+ *   çağrıyı (en çok ~4 sn) bekler, böylece BYE gönderilebilir.
+ */
+int  ld_shutdown_install(void);
+int  ld_shutdown_requested(void);
+void ld_shutdown_request(void);
+void ld_shutdown_done(void);
+
 /* ---- Pano (yalnız UTF-8 düz metin) ----------------------------------- */
 /*
  * Satır sonları her zaman LF ('\n') olarak normalize edilir: Windows'ta

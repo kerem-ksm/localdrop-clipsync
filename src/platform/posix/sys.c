@@ -230,3 +230,33 @@ int ld_cond_wait(ld_cond_t *c, ld_mutex_t *m, int timeout_ms)
 
 void ld_cond_signal(ld_cond_t *c) { pthread_cond_signal(&c->c); }
 void ld_cond_broadcast(ld_cond_t *c) { pthread_cond_broadcast(&c->c); }
+
+/* ---- Temiz kapanış --------------------------------------------------- */
+
+#include <signal.h>
+
+static volatile sig_atomic_t g_shutdown = 0;
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    g_shutdown = 1; /* yalnız async-signal-safe işlem */
+}
+
+int ld_shutdown_install(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* SA_RESTART yok */
+    if (sigaction(SIGINT, &sa, NULL) != 0 || sigaction(SIGTERM, &sa, NULL) != 0)
+        return LD_ERR_IO;
+    return LD_OK;
+}
+
+int ld_shutdown_requested(void) { return g_shutdown != 0; }
+
+void ld_shutdown_request(void) { g_shutdown = 1; }
+
+void ld_shutdown_done(void) {}

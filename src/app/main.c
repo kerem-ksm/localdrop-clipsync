@@ -7,7 +7,6 @@
  *   localdrop send   <dosya> --to <ad | ip[:port]>
  */
 #include <inttypes.h>
-#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,14 +23,7 @@
 #include "util/approval.h"
 #include "util/queue.h"
 
-static volatile sig_atomic_t g_stop = 0;
 static const char *g_iface = NULL; /* --iface: yerel IPv4 adresi */
-
-static void on_sigint(int sig)
-{
-    (void)sig;
-    g_stop = 1;
-}
 
 /* ---- Yardımcılar ----------------------------------------------------- */
 
@@ -241,16 +233,16 @@ static int is_yes(const char *s)
     return s[0] == 'e' || s[0] == 'E' || s[0] == 'y' || s[0] == 'Y';
 }
 
-static int listen_cancelled(void *ctx)
+static int shutdown_cancelled(void *ctx)
 {
     (void)ctx;
-    return g_stop != 0;
+    return ld_shutdown_requested();
 }
 
 /* Ana (arayüz) iş parçacığı: onay isteklerini TEK TEK gösterir. */
 static void approval_ui_loop(ld_approval_t *appr, ld_queue_t *lines)
 {
-    while (!g_stop) {
+    while (!ld_shutdown_requested()) {
         ld_approval_req_t q;
         if (ld_approval_next(appr, &q, 200) != LD_OK)
             continue;
@@ -269,7 +261,7 @@ static void approval_ui_loop(ld_approval_t *appr, ld_queue_t *lines)
                  q.id, q.peer, q.ip, q.file, sz);
 
         int answered = 0, accept = 0;
-        while (!g_stop && ld_approval_is_pending(appr, q.id)) {
+        while (!ld_shutdown_requested() && ld_approval_is_pending(appr, q.id)) {
             void *ln;
             int pr = ld_queue_pop(lines, &ln, 200);
             if (pr == LD_ERR_TIMEOUT)
@@ -281,7 +273,7 @@ static void approval_ui_loop(ld_approval_t *appr, ld_queue_t *lines)
             }
             break; /* yanıt geldi ya da stdin kapandı */
         }
-        if (g_stop)
+        if (ld_shutdown_requested())
             break;
         if (!answered) {
             if (ld_approval_is_pending(appr, q.id))
@@ -401,7 +393,7 @@ static int cmd_listen(const listen_opts_t *lo)
     sc.recv.progress  = on_recv_progress;
     sc.recv.on_done   = on_done;
     sc.recv.user      = &ctx;
-    sc.recv.cancel.fn = listen_cancelled;
+    sc.recv.cancel.fn = shutdown_cancelled;
     if (clip) {
         sc.recv.on_clip   = ld_clipsync_on_packet;
         sc.recv.clip_user = clip;
@@ -437,7 +429,7 @@ static int cmd_listen(const listen_opts_t *lo)
     }
 
     approval_ui_loop(ctx.approval, lines);
-    while (!g_stop) /* --yes: arayüz döngüsü yalnız beklemek içindir */
+    while (!ld_shutdown_requested()) /* --yes: arayüz döngüsü yalnız beklemek içindir */
         ld_sleep_ms(200);
 
     log_line("\nKapatılıyor…\n");
@@ -447,6 +439,7 @@ static int cmd_listen(const listen_opts_t *lo)
     ld_discovery_stop(disc);              /* BYE gönderir */
     ld_approval_destroy(ctx.approval);
     ld_clip_backend_free(&backend);
+    log_line("Temiz kapandı (BYE gönderildi).\n");
     return 0;
 }
 
@@ -476,7 +469,7 @@ static int cmd_peers(int wait_s)
     printf("%d sn boyunca eşler aranıyor…\n", wait_s);
     fflush(stdout);
     uint64_t until = ld_time_ms() + (uint64_t)wait_s * 1000u;
-    while (!g_stop && ld_time_ms() < until)
+    while (!ld_shutdown_requested() && ld_time_ms() < until)
         ld_sleep_ms(100);
 
     ld_peer_t peers[LD_MAX_PEERS];
@@ -524,7 +517,7 @@ static int cmd_send(const char *path, const char *to)
         ld_peer_t peer;
         int found = LD_ERR_NOTFOUND;
         uint64_t until = ld_time_ms() + 4000;
-        while (!g_stop && ld_time_ms() < until &&
+        while (!ld_shutdown_requested() && ld_time_ms() < until &&
                (found = ld_discovery_find(d, to, &peer)) != LD_OK)
             ld_sleep_ms(50);
         ld_discovery_stop(d);
@@ -548,6 +541,7 @@ static int cmd_send(const char *path, const char *to)
     so.path     = path;
     so.local_ip = g_iface;
     so.progress = on_progress;
+    so.cancel.fn = shutdown_cancelled; /* Ctrl+C: alıcıya ERROR CANCELLED */
     so.user     = &prog;
 
     printf("Gönderiliyor: %s → %s:%u (onay bekleniyor…)\n", ld_path_basename(path), ip, port);
@@ -700,11 +694,13 @@ int main(int argc, char **argv)
         ld_argv_free(argc, uargv);
         return 1;
     }
-    signal(SIGINT, on_sigint);
+    if (ld_shutdown_install() != LD_OK)
+        fprintf(stderr, "Uyarı: Ctrl+C işleyicisi kurulamadı\n");
 
     int rc = run(argc, uargv);
 
     ld_net_shutdown();
     ld_argv_free(argc, uargv);
+    ld_shutdown_done(); /* Windows: pencere kapatma işleyicisi artık dönebilir */
     return rc;
 }

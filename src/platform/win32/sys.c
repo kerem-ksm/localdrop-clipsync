@@ -172,3 +172,54 @@ int ld_cond_wait(ld_cond_t *c, ld_mutex_t *m, int timeout_ms)
 
 void ld_cond_signal(ld_cond_t *c) { WakeConditionVariable(&c->cv); }
 void ld_cond_broadcast(ld_cond_t *c) { WakeAllConditionVariable(&c->cv); }
+
+/* ---- Temiz kapanış --------------------------------------------------- */
+
+static volatile LONG g_shutdown = 0;
+static HANDLE        g_done_event = NULL;
+
+static BOOL WINAPI console_ctrl(DWORD type)
+{
+    InterlockedExchange(&g_shutdown, 1);
+    switch (type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+        return TRUE; /* işlendi: süreç sonlandırılmaz, ana döngü temizler */
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        /* İşleyici döndüğünde süreç öldürülür (sistem ~5 sn tanır):
+         * ana iş parçacığı temizliği (BYE dahil) bitirene dek bekle. */
+        if (g_done_event)
+            WaitForSingleObject(g_done_event, 4000);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+int ld_shutdown_install(void)
+{
+    if (!g_done_event)
+        g_done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    /* "Ctrl+C'yi yok say" özniteliği üst süreçten kalıtılmış olabilir
+     * (ör. CREATE_NEW_PROCESS_GROUP, bazı kabuklar): normal işlemeye döndür. */
+    SetConsoleCtrlHandler(NULL, FALSE);
+    return SetConsoleCtrlHandler(console_ctrl, TRUE) ? LD_OK : LD_ERR_IO;
+}
+
+int ld_shutdown_requested(void)
+{
+    return InterlockedCompareExchange(&g_shutdown, 0, 0) != 0;
+}
+
+void ld_shutdown_request(void)
+{
+    InterlockedExchange(&g_shutdown, 1);
+}
+
+void ld_shutdown_done(void)
+{
+    if (g_done_event)
+        SetEvent(g_done_event);
+}
