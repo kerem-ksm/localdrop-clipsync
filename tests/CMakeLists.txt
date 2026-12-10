@@ -14,3 +14,8 @@ add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE ld_net ld_warnings)
 add_test(NAME discovery COMMAND test_discovery)
 set_tests_properties(discovery PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+add_executable(test_transfer test_transfer.c)
+target_link_libraries(test_transfer PRIVATE ld_net ld_warnings)
+add_test(NAME transfer COMMAND test_transfer "${LD_TEST_TMPDIR}")
+set_tests_properties(transfer PROPERTIES TIMEOUT 120)

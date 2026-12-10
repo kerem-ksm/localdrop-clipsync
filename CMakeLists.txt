@@ -103,7 +103,9 @@ target_include_directories(ld_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(ld_platform PRIVATE ld_warnings)
 
 add_library(ld_net STATIC
-    src/net/discovery.c)
+    src/net/conn.c
+    src/net/discovery.c
+    src/net/transfer.c)
 target_link_libraries(ld_net PUBLIC ld_core ld_platform PRIVATE ld_warnings)
 
 if(LD_BUILD_TESTS)

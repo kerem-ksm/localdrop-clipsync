@@ -329,8 +329,12 @@ Windows tarafı okurken `CRLF→LF`, yazarken `LF→CRLF` dönüşümü yapar.
 - Alıcı aktarım sırasında bir hata yaşarsa (ör. disk doldu) **istediği
   anda** `ERROR` gönderebilir. Gönderen her parçadan önce soketi 0 zaman
   aşımlı `poll` ile kontrol eder; gelen `ERROR`'u görünce gönderimi keser.
-- Gönderen `ACK(FILE_META)` ve son `ACK(FILE_END)` için en fazla **30 sn**
-  bekler (`FILE_END` sonrası alıcının fsync süresi dahil).
+- Gönderen `ACK(FILE_META)` için en fazla **120 sn** (alıcıdaki kullanıcının
+  onay vermesi için), son `ACK(FILE_END)` için en fazla **30 sn** bekler
+  (alıcının fsync süresi dahil). Diğer tüm okuma/yazma beklemeleri 30 sn'lik
+  boşta kalma (idle) zaman aşımına tabidir.
+- v1 alıcısı bağlantıları sırayla işler; bir aktarım sürerken gelen yeni
+  bağlantı, ilki bitene kadar işletim sisteminin kabul kuyruğunda bekler.
 - Bellek kullanımı her iki tarafta sabittir: bir chunk tamponu + bir
   paket tamponu; dosya boyutundan bağımsızdır.
 
