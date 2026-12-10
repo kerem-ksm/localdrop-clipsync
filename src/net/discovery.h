@@ -47,6 +47,7 @@ typedef struct {
     int         passive;     /* 1: yalnız dinle + QUERY; ANNOUNCE/BYE yok */
     int         no_bye;      /* test kancası: durdururken BYE gönderme */
     const char *group;       /* NULL → LD_DISCOVERY_GROUP */
+    const char *iface;       /* NULL → varsayılan arayüz; aksi halde yerel IPv4 */
     uint16_t    port;        /* 0 → LD_DISCOVERY_PORT */
     uint32_t    announce_ms; /* 0 → 2000 */
     uint32_t    timeout_ms;  /* 0 → 6000 */

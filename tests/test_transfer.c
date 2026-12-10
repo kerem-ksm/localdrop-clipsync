@@ -134,7 +134,7 @@ typedef struct {
 static int start_server(harness_t *h, int accept_answer)
 {
     memset(h, 0, sizeof *h);
-    h->srv.ls = ld_tcp_listen(0, 4, &h->port);
+    h->srv.ls = ld_tcp_listen(NULL, 0, 4, &h->port);
     h->srv.accept_answer = accept_answer;
     h->srv.serve_result  = 12345;
     if (h->srv.ls == LD_INVALID_SOCKET)
@@ -269,7 +269,7 @@ static void test_missing_source(void)
 
 static int raw_connect(harness_t *h, ld_conn_t *c)
 {
-    ld_conn_init(c, ld_tcp_connect("127.0.0.1", h->port, 3000), 5000);
+    ld_conn_init(c, ld_tcp_connect("127.0.0.1", h->port, 3000, NULL), 5000);
     if (c->s == LD_INVALID_SOCKET)
         return LD_ERR_IO;
 

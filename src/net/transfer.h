@@ -48,6 +48,7 @@ typedef struct {
     const char *ip;
     uint16_t    port;
     const char *path;              /* UTF-8 */
+    const char *local_ip;          /* NULL → varsayılan; --iface ile kaynak adres */
     uint32_t    chunk_size;        /* 0 → LD_CHUNK_DEFAULT (64 KiB) */
     int         timeout_ms;        /* boşta kalma; 0 → 30000 */
     int         accept_timeout_ms; /* ACK(FILE_META) için; 0 → 120000 (kullanıcı onayı) */

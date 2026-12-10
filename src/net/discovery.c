@@ -14,6 +14,7 @@
 struct ld_discovery {
     ld_discovery_config_t cfg;
     char           group[LD_IP_STRLEN];
+    char           iface[LD_IP_STRLEN]; /* boş → varsayılan */
     ld_socket_t    sock;
     ld_thread_t   *thread;
     ld_mutex_t    *lock;     /* peers, npeers, stop */
@@ -237,13 +238,16 @@ int ld_discovery_start(const ld_discovery_config_t *cfg, ld_discovery_t **out)
     if (!d->cfg.timeout_ms)  d->cfg.timeout_ms = DEFAULT_TIMEOUT_MS;
     strncpy(d->group, cfg->group ? cfg->group : LD_DISCOVERY_GROUP, LD_IP_STRLEN - 1);
     d->cfg.group = d->group; /* çağıranın dizgisine bağımlı kalma */
+    if (cfg->iface)
+        strncpy(d->iface, cfg->iface, LD_IP_STRLEN - 1);
+    d->cfg.iface = d->iface[0] ? d->iface : NULL;
 
     d->lock = ld_mutex_create();
     if (!d->lock) {
         free(d);
         return LD_ERR_NOMEM;
     }
-    d->sock = ld_udp_multicast_open(d->group, d->cfg.port);
+    d->sock = ld_udp_multicast_open(d->group, d->cfg.port, d->cfg.iface);
     if (d->sock == LD_INVALID_SOCKET) {
         ld_mutex_destroy(d->lock);
         free(d);

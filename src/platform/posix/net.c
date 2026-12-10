@@ -2,6 +2,7 @@
  * posix/net.c — BSD soketleri (Linux + macOS).
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE /* glibc: getifaddrs, IFF_* */
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #endif
@@ -9,6 +10,8 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -25,6 +28,21 @@
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0 /* macOS: SIGPIPE, ld_net_init'te yok sayılır */
 #endif
+
+static int parse_ip_or_any(const char *ip, struct in_addr *out)
+{
+    if (!ip) {
+        out->s_addr = htonl(INADDR_ANY);
+        return 1;
+    }
+    return inet_pton(AF_INET, ip, out) == 1;
+}
+
+int ld_ipv4_valid(const char *ip)
+{
+    struct in_addr a;
+    return ip && inet_pton(AF_INET, ip, &a) == 1;
+}
 
 int ld_net_init(void)
 {
@@ -75,8 +93,12 @@ static int wait_fd(int s, short events, int timeout_ms)
 
 /* ---- TCP ------------------------------------------------------------- */
 
-ld_socket_t ld_tcp_listen(uint16_t port, int backlog, uint16_t *bound_port)
+ld_socket_t ld_tcp_listen(const char *bind_ip, uint16_t port, int backlog,
+                          uint16_t *bound_port)
 {
+    struct in_addr bip;
+    if (!parse_ip_or_any(bind_ip, &bip))
+        return LD_INVALID_SOCKET;
     int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s < 0)
         return LD_INVALID_SOCKET;
@@ -88,9 +110,9 @@ ld_socket_t ld_tcp_listen(uint16_t port, int backlog, uint16_t *bound_port)
 
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
-    a.sin_family      = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
-    a.sin_port        = htons(port);
+    a.sin_family = AF_INET;
+    a.sin_addr   = bip;
+    a.sin_port   = htons(port);
     if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, backlog) != 0) {
         close(s);
         return LD_INVALID_SOCKET;
@@ -125,7 +147,8 @@ ld_socket_t ld_tcp_accept(ld_socket_t ls, char ip[LD_IP_STRLEN], uint16_t *port)
     return s;
 }
 
-ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms)
+ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms,
+                           const char *local_ip)
 {
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
@@ -142,6 +165,15 @@ ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms)
     int on = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
+
+    if (local_ip) {
+        struct sockaddr_in la;
+        memset(&la, 0, sizeof la);
+        la.sin_family = AF_INET;
+        if (inet_pton(AF_INET, local_ip, &la.sin_addr) != 1 ||
+            bind(s, (struct sockaddr *)&la, sizeof la) != 0)
+            goto fail;
+    }
 
     if (set_nonblocking(s, 1) != LD_OK)
         goto fail;
@@ -170,10 +202,11 @@ fail:
 
 /* ---- UDP multicast --------------------------------------------------- */
 
-ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port)
+ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port,
+                                  const char *iface_ip)
 {
-    struct in_addr grp;
-    if (inet_pton(AF_INET, group, &grp) != 1)
+    struct in_addr grp, ifa;
+    if (inet_pton(AF_INET, group, &grp) != 1 || !parse_ip_or_any(iface_ip, &ifa))
         return LD_INVALID_SOCKET;
 
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -199,9 +232,11 @@ ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port)
         goto fail;
 
     struct ip_mreq mreq;
-    mreq.imr_multiaddr        = grp;
-    mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+    mreq.imr_multiaddr = grp;
+    mreq.imr_interface = ifa;
     if (setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) != 0)
+        goto fail;
+    if (iface_ip && setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &ifa, sizeof ifa) != 0)
         goto fail;
 
     /* BSD/macOS u_char bekler; Linux her ikisini de kabul eder. */
@@ -294,4 +329,28 @@ long ld_sock_recv(ld_socket_t s, void *buf, size_t len)
 int ld_sock_wait(ld_socket_t s, int want_write, int timeout_ms)
 {
     return wait_fd(s, want_write ? POLLOUT : POLLIN, timeout_ms);
+}
+
+/* ---- Arayüzler ------------------------------------------------------- */
+
+int ld_net_list_ifaces(ld_iface_t *out, int max)
+{
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0)
+        return LD_ERR_IO;
+    int n = 0;
+    for (struct ifaddrs *a = list; a && n < max; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !(a->ifa_flags & IFF_UP))
+            continue;
+        ld_iface_t *f = &out[n];
+        memset(f, 0, sizeof *f);
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)(const void *)a->ifa_addr;
+        if (!inet_ntop(AF_INET, &sin->sin_addr, f->ip, sizeof f->ip))
+            continue;
+        strncpy(f->name, a->ifa_name, sizeof f->name - 1);
+        f->is_loopback = (a->ifa_flags & IFF_LOOPBACK) != 0;
+        n++;
+    }
+    freeifaddrs(list);
+    return n;
 }

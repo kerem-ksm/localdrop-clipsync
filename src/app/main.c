@@ -19,6 +19,7 @@
 #include "platform/platform.h"
 
 static volatile sig_atomic_t g_stop = 0;
+static const char *g_iface = NULL; /* --iface: yerel IPv4 adresi */
 
 static void on_sigint(int sig)
 {
@@ -154,7 +155,7 @@ static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto
         return 1;
     }
     uint16_t bound = 0;
-    ld_socket_t ls = ld_tcp_listen(port, 8, &bound);
+    ld_socket_t ls = ld_tcp_listen(g_iface, port, 8, &bound);
     if (ls == LD_INVALID_SOCKET) {
         fprintf(stderr, "TCP %u portu dinlenemiyor (kullanımda olabilir; --port deneyin)\n", port);
         return 1;
@@ -170,12 +171,14 @@ static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto
     dc.tcp_port = bound;
     dc.caps     = LD_CAP_FILE;
     dc.on_event = on_peer;
+    dc.iface    = g_iface;
     ld_discovery_t *disc = NULL;
     if (ld_discovery_start(&dc, &disc) != LD_OK)
         fprintf(stderr, "Uyarı: multicast keşif başlatılamadı; yalnız IP ile ulaşılabilir.\n");
 
     printf("LocalDrop dinliyor: \"%s\"  TCP %u  →  %s\n", self.name, bound, dir);
-    printf("Keşif: %s:%u   (çıkmak için Ctrl+C)\n", LD_DISCOVERY_GROUP, LD_DISCOVERY_PORT);
+    printf("Keşif: %s:%u  arayüz: %s   (çıkmak için Ctrl+C)\n", LD_DISCOVERY_GROUP,
+           LD_DISCOVERY_PORT, g_iface ? g_iface : "varsayılan");
     fflush(stdout);
 
     listen_ctx_t ctx = { auto_yes, { 0, 0 } };
@@ -218,6 +221,7 @@ static ld_discovery_t *start_passive(void)
     ld_random_bytes(dc.device_id, sizeof dc.device_id);
     strcpy(dc.name, "localdrop-cli");
     dc.passive = 1;
+    dc.iface   = g_iface;
     ld_discovery_t *d = NULL;
     if (ld_discovery_start(&dc, &d) != LD_OK) {
         fprintf(stderr, "Multicast keşif başlatılamadı.\n");
@@ -304,6 +308,7 @@ static int cmd_send(const char *path, const char *to)
     so.ip       = ip;
     so.port     = port;
     so.path     = path;
+    so.local_ip = g_iface;
     so.progress = on_progress;
     so.user     = &prog;
 
@@ -343,8 +348,27 @@ static void usage(void)
            "  localdrop peers [--wait SN]\n"
            "      Ağdaki aktif cihazları listele (varsayılan 3 sn).\n"
            "  localdrop send <dosya> --to <ad | ip[:port]>\n"
-           "      Dosyayı bir cihaza gönder.\n",
+           "      Dosyayı bir cihaza gönder.\n"
+           "  localdrop ifaces\n"
+           "      IPv4 ağ arayüzlerini listele.\n\n"
+           "Ortak seçenek:\n"
+           "  --iface IP   Keşif ve TCP için kullanılacak yerel arayüz adresi\n"
+           "               (VPN / Hyper-V / VirtualBox olan makinelerde).\n",
            LD_DEFAULT_TCP_PORT);
+}
+
+static int cmd_ifaces(void)
+{
+    ld_iface_t list[32];
+    int n = ld_net_list_ifaces(list, 32);
+    if (n < 0) {
+        fprintf(stderr, "Arayüzler okunamadı\n");
+        return 1;
+    }
+    printf("%-16s %s\n", "IP", "ARAYÜZ");
+    for (int i = 0; i < n; i++)
+        printf("%-16s %s%s\n", list[i].ip, list[i].name, list[i].is_loopback ? " (loopback)" : "");
+    return 0;
 }
 
 static int run(int argc, char **argv)
@@ -366,6 +390,7 @@ static int run(int argc, char **argv)
         if (!strcmp(a, "--name") && has_val)       name = argv[++i];
         else if (!strcmp(a, "--dir") && has_val)   dir = argv[++i];
         else if (!strcmp(a, "--to") && has_val)    to = argv[++i];
+        else if (!strcmp(a, "--iface") && has_val) g_iface = argv[++i];
         else if (!strcmp(a, "--port") && has_val)  port = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--wait") && has_val)  wait_s = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--yes") || !strcmp(a, "-y")) yes = 1;
@@ -382,7 +407,13 @@ static int run(int argc, char **argv)
     }
     if (wait_s < 1 || wait_s > 600)
         wait_s = 3;
+    if (g_iface && !ld_ipv4_valid(g_iface)) {
+        fprintf(stderr, "--iface bir IPv4 adresi olmalı (localdrop ifaces ile listeleyin)\n");
+        return 1;
+    }
 
+    if (!strcmp(cmd, "ifaces"))
+        return cmd_ifaces();
     if (!strcmp(cmd, "listen"))
         return cmd_listen(name, (uint16_t)port, dir, yes);
     if (!strcmp(cmd, "peers"))

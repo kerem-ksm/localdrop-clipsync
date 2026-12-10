@@ -156,7 +156,7 @@ int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res)
         goto done;
     }
 
-    c.s = ld_tcp_connect(o->ip, o->port, CONNECT_TIMEOUT_MS);
+    c.s = ld_tcp_connect(o->ip, o->port, CONNECT_TIMEOUT_MS, o->local_ip);
     if (c.s == LD_INVALID_SOCKET) {
         r = LD_ERR_IO;
         goto done;

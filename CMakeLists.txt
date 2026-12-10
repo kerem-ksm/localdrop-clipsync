@@ -90,7 +90,7 @@ if(WIN32)
         src/platform/win32/file.c)
     # Windows 7+ API'leri (inet_pton, GetTickCount64, SRWLOCK)
     target_compile_definitions(ld_platform PUBLIC _WIN32_WINNT=0x0601)
-    target_link_libraries(ld_platform PUBLIC ws2_32 bcrypt shell32)
+    target_link_libraries(ld_platform PUBLIC ws2_32 iphlpapi bcrypt shell32)
 else()
     find_package(Threads REQUIRED)
     add_library(ld_platform STATIC

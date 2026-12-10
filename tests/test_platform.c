@@ -50,7 +50,7 @@ out:
 static void test_tcp_loopback(void)
 {
     uint16_t port = 0;
-    ld_socket_t ls = ld_tcp_listen(0, 4, &port);
+    ld_socket_t ls = ld_tcp_listen(NULL, 0, 4, &port);
     CHECK(ls != LD_INVALID_SOCKET);
     CHECK(port != 0);
     if (ls == LD_INVALID_SOCKET)
@@ -67,7 +67,7 @@ static void test_tcp_loopback(void)
     ld_thread_t *th = NULL;
     CHECK_EQ_INT(ld_thread_start(&th, echo_server, &ctx), LD_OK);
 
-    ld_socket_t s = ld_tcp_connect("127.0.0.1", port, 3000);
+    ld_socket_t s = ld_tcp_connect("127.0.0.1", port, 3000, NULL);
     CHECK(s != LD_INVALID_SOCKET);
 
     /* Gönderme ve okuma iç içe: aksi halde iki tarafın tamponları dolup
@@ -102,12 +102,46 @@ static void test_connect_refused(void)
 {
     /* Dinlenmeyen bir port: bağlantı başarısız ya da zaman aşımı olmalı. */
     uint16_t port = 0;
-    ld_socket_t ls = ld_tcp_listen(0, 1, &port);
+    ld_socket_t ls = ld_tcp_listen(NULL, 0, 1, &port);
     ld_sock_close(ls); /* portu serbest bırak */
-    ld_socket_t s = ld_tcp_connect("127.0.0.1", port, 3000);
+    ld_socket_t s = ld_tcp_connect("127.0.0.1", port, 3000, NULL);
     CHECK(s == LD_INVALID_SOCKET);
     ld_sock_close(s);
-    CHECK(ld_tcp_connect("not-an-ip", 1, 100) == LD_INVALID_SOCKET);
+    CHECK(ld_tcp_connect("not-an-ip", 1, 100, NULL) == LD_INVALID_SOCKET);
+}
+
+static void test_iface_binding(void)
+{
+    CHECK(ld_ipv4_valid("192.168.1.10"));
+    CHECK(!ld_ipv4_valid("192.168.1"));
+    CHECK(!ld_ipv4_valid("bir-ad"));
+    CHECK(!ld_ipv4_valid(NULL));
+
+    ld_iface_t list[32];
+    int n = ld_net_list_ifaces(list, 32);
+    CHECK(n >= 1);
+    int has_lo = 0;
+    for (int i = 0; i < n; i++)
+        if (strcmp(list[i].ip, "127.0.0.1") == 0)
+            has_lo = 1;
+    CHECK(has_lo);
+
+    /* Yalnız 127.0.0.1'e bağlı dinleyici + o adresten giden bağlantı. */
+    uint16_t port = 0;
+    ld_socket_t ls = ld_tcp_listen("127.0.0.1", 0, 1, &port);
+    CHECK(ls != LD_INVALID_SOCKET);
+    ld_socket_t c = ld_tcp_connect("127.0.0.1", port, 3000, "127.0.0.1");
+    CHECK(c != LD_INVALID_SOCKET);
+    char ip[LD_IP_STRLEN] = "";
+    ld_socket_t a = ld_tcp_accept(ls, ip, NULL);
+    CHECK(a != LD_INVALID_SOCKET);
+    CHECK(strcmp(ip, "127.0.0.1") == 0);
+    ld_sock_close(a);
+    ld_sock_close(c);
+    ld_sock_close(ls);
+
+    CHECK(ld_tcp_listen("10.255.255.254", 0, 1, NULL) == LD_INVALID_SOCKET); /* yerel değil */
+    CHECK(ld_udp_multicast_open("239.255.42.99", 47912, "bozuk") == LD_INVALID_SOCKET);
 }
 
 static void test_files(void)
@@ -193,6 +227,7 @@ int main(int argc, char **argv)
     }
     RUN(test_tcp_loopback);
     RUN(test_connect_refused);
+    RUN(test_iface_binding);
     RUN(test_files);
     RUN(test_misc);
     ld_net_shutdown();

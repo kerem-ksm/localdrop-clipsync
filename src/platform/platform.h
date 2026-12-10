@@ -33,16 +33,36 @@ void ld_net_shutdown(void);
 
 /* ---- TCP ------------------------------------------------------------- */
 
-/* port == 0 → işletim sistemi seçer; seçilen port bound_port'a yazılır. */
-ld_socket_t ld_tcp_listen(uint16_t port, int backlog, uint16_t *bound_port);
+/* bind_ip == NULL → tüm arayüzler (INADDR_ANY).
+ * port == 0 → işletim sistemi seçer; seçilen port bound_port'a yazılır. */
+ld_socket_t ld_tcp_listen(const char *bind_ip, uint16_t port, int backlog,
+                          uint16_t *bound_port);
 ld_socket_t ld_tcp_accept(ld_socket_t ls, char ip[LD_IP_STRLEN], uint16_t *port);
-/* Zaman aşımlı bağlantı; dönen soket bloklayan moddadır. */
-ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms);
+/* Zaman aşımlı bağlantı; dönen soket bloklayan moddadır.
+ * local_ip != NULL → giden bağlantı bu arayüz adresinden yapılır. */
+ld_socket_t ld_tcp_connect(const char *ip, uint16_t port, int timeout_ms,
+                           const char *local_ip);
 
 /* ---- UDP multicast --------------------------------------------------- */
 
-/* group:port'a bağlanır (SO_REUSEADDR), gruba katılır, TTL=1, LOOP=1. */
-ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port);
+/* group:port'a bağlanır (SO_REUSEADDR), gruba katılır, TTL=1, LOOP=1.
+ * iface_ip != NULL → gruba bu arayüzde katılır ve bu arayüzden gönderir
+ * (IP_ADD_MEMBERSHIP.imr_interface + IP_MULTICAST_IF). */
+ld_socket_t ld_udp_multicast_open(const char *group, uint16_t port,
+                                  const char *iface_ip);
+
+/* ---- Arayüzler ------------------------------------------------------- */
+
+typedef struct {
+    char ip[LD_IP_STRLEN];
+    char name[64]; /* UTF-8, kısaltılmış olabilir */
+    int  is_loopback;
+} ld_iface_t;
+
+/* Etkin IPv4 arayüzlerini listeler; bulunan sayıyı döndürür (<0 hata). */
+int ld_net_list_ifaces(ld_iface_t *out, int max);
+/* Geçerli bir IPv4 noktalı-ondalık adres mi? */
+int ld_ipv4_valid(const char *ip);
 int  ld_udp_sendto(ld_socket_t s, const void *buf, size_t len,
                    const char *ip, uint16_t port);
 /* >=0: alınan bayt; <0: hata. Çağırmadan önce ld_sock_wait ile bekleyin. */
