@@ -44,3 +44,8 @@ set_tests_properties(clipboard PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 add_executable(test_clip_dedup test_clip_dedup.c)
 target_link_libraries(test_clip_dedup PRIVATE ld_clipboard ld_warnings)
 add_test(NAME clip_dedup COMMAND test_clip_dedup)
+
+add_executable(test_clipsync test_clipsync.c)
+target_link_libraries(test_clipsync PRIVATE ld_clipboard ld_warnings)
+add_test(NAME clipsync COMMAND test_clipsync "${LD_TEST_TMPDIR}")
+set_tests_properties(clipsync PROPERTIES TIMEOUT 60)

@@ -118,7 +118,8 @@ target_link_libraries(ld_net PUBLIC ld_core ld_platform ld_util PRIVATE ld_warni
 
 # ClipSync: dedup (saf mantık) + motor (izleyici iş parçacığı, eşlere gönderim)
 add_library(ld_clipboard STATIC
-    src/clipboard/dedup.c)
+    src/clipboard/dedup.c
+    src/clipboard/clipsync.c)
 target_link_libraries(ld_clipboard PUBLIC ld_net ld_core ld_platform PRIVATE ld_warnings)
 
 add_executable(localdrop src/app/main.c)

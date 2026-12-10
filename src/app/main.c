@@ -1,7 +1,8 @@
 /*
  * main.c — LocalDrop komut satırı arayüzü.
  *
- *   localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes] [--workers N]
+ *   localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes] [--workers N] [--clip]
+ *   localdrop sync-clip   (= listen --clip)
  *   localdrop peers  [--wait SN]
  *   localdrop send   <dosya> --to <ad | ip[:port]>
  */
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "clipboard/clipsync.h"
 #include "core/error.h"
 #include "core/protocol.h"
 #include "core/sha256.h"
@@ -294,64 +296,138 @@ static void approval_ui_loop(ld_approval_t *appr, ld_queue_t *lines)
     }
 }
 
-static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto_yes, int workers)
+/* ---- ClipSync olayları ----------------------------------------------- */
+
+static void on_clip_event(void *user, ld_clipsync_event_t ev, const char *peer, size_t n,
+                          const char *detail)
 {
-    if (ld_mkdir(dir) != LD_OK) {
-        fprintf(stderr, "İndirme klasörü oluşturulamadı: %s\n", dir);
+    (void)user;
+    char sz[32];
+    human_size(n, sz, sizeof sz);
+    switch (ev) {
+    case LD_CLIPEV_SENT:        log_line("[pano] → %s (%s)\n", peer, sz); break;
+    case LD_CLIPEV_SEND_FAILED: log_line("[pano] ✗ %s: %s\n", peer, detail); break;
+    case LD_CLIPEV_APPLIED:     log_line("[pano] ← %s (%s) panoya yazıldı\n", peer, sz); break;
+    case LD_CLIPEV_DROPPED:     log_line("[pano] ✗ %s paketi reddedildi: %s\n", peer, detail); break;
+    case LD_CLIPEV_SKIPPED:     log_line("[pano] gönderilmedi: %s\n", detail); break;
+    }
+}
+
+typedef struct {
+    const char *name;
+    uint16_t    port;
+    const char *dir;
+    int         auto_yes;
+    int         workers;
+    int         clip;      /* --clip / sync-clip */
+    const char *clip_file; /* --clip-file: sistem panosu yerine dosya */
+} listen_opts_t;
+
+static int cmd_listen(const listen_opts_t *lo)
+{
+    if (ld_mkdir(lo->dir) != LD_OK) {
+        fprintf(stderr, "İndirme klasörü oluşturulamadı: %s\n", lo->dir);
         return 1;
     }
 
-    ld_identity_t self;
-    make_identity(&self, name, port); /* port ≥ 1: bağlanan port bununla aynı */
+    ld_clip_backend_t backend;
+    memset(&backend, 0, sizeof backend);
+    if (lo->clip) {
+        if (lo->clip_file) {
+            if (ld_clip_backend_file(&backend, lo->clip_file) != LD_OK)
+                return 1;
+        } else {
+            ld_clip_backend_system(&backend);
+            if (!backend.name) {
+                fprintf(stderr, "Pano erişimi yok: xclip, xsel veya wl-clipboard kurun "
+                                "(ya da --clip-file DOSYA kullanın).\n");
+                return 1;
+            }
+        }
+    }
 
-    listen_ctx_t ctx = { auto_yes, ld_approval_create() };
+    ld_identity_t self;
+    make_identity(&self, lo->name, lo->port); /* port ≥ 1: bağlanan port bununla aynı */
+
+    listen_ctx_t ctx = { lo->auto_yes, ld_approval_create() };
     g_log = ld_mutex_create();
     if (!ctx.approval || !g_log) {
         fprintf(stderr, "Bellek yetersiz\n");
         ld_approval_destroy(ctx.approval);
+        ld_clip_backend_free(&backend);
         return 1;
     }
 
-    ld_server_config_t sc;
-    memset(&sc, 0, sizeof sc);
-    sc.bind_ip          = g_iface;
-    sc.port             = port;
-    sc.workers          = workers;
-    sc.recv.self        = &self;
-    sc.recv.dir         = dir;
-    sc.recv.accept      = on_accept;
-    sc.recv.progress    = on_recv_progress;
-    sc.recv.on_done     = on_done;
-    sc.recv.user        = &ctx;
-    sc.recv.cancel.fn   = listen_cancelled;
-
-    ld_server_t *srv = NULL;
-    int rc = ld_server_start(&sc, &srv);
-    if (rc != LD_OK) {
-        fprintf(stderr, "TCP %u portu dinlenemiyor (kullanımda olabilir; --port deneyin)\n", port);
-        ld_approval_destroy(ctx.approval);
-        return 1;
-    }
-
+    /* Sıra: keşif → pano motoru (eş listesini keşiften alır) → sunucu
+     * (gelen CLIPBOARD'ları motora verir). Kapanış bunun tersidir. */
     ld_discovery_config_t dc;
     memset(&dc, 0, sizeof dc);
     memcpy(dc.device_id, self.device_id, LD_DEVICE_ID_SIZE);
     strcpy(dc.name, self.name);
-    dc.tcp_port = ld_server_port(srv);
-    dc.caps     = LD_CAP_FILE;
+    dc.tcp_port = lo->port;
+    dc.caps     = LD_CAP_FILE | (lo->clip ? LD_CAP_CLIP_TEXT : 0u);
     dc.on_event = on_peer;
     dc.iface    = g_iface;
     ld_discovery_t *disc = NULL;
     if (ld_discovery_start(&dc, &disc) != LD_OK)
         fprintf(stderr, "Uyarı: multicast keşif başlatılamadı; yalnız IP ile ulaşılabilir.\n");
 
+    ld_clipsync_t *clip = NULL;
+    if (lo->clip) {
+        ld_clipsync_config_t cc;
+        memset(&cc, 0, sizeof cc);
+        cc.self     = &self;
+        cc.backend  = backend;
+        cc.disc     = disc;
+        cc.local_ip = g_iface;
+        cc.on_event = on_clip_event;
+        if (!disc || ld_clipsync_start(&cc, &clip) != LD_OK) {
+            fprintf(stderr, "Pano senkronu başlatılamadı (keşif gerekli).\n");
+            ld_discovery_stop(disc);
+            ld_approval_destroy(ctx.approval);
+            ld_clip_backend_free(&backend);
+            return 1;
+        }
+    }
+
+    ld_server_config_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.bind_ip        = g_iface;
+    sc.port           = lo->port;
+    sc.workers        = lo->workers;
+    sc.recv.self      = &self;
+    sc.recv.dir       = lo->dir;
+    sc.recv.accept    = on_accept;
+    sc.recv.progress  = on_recv_progress;
+    sc.recv.on_done   = on_done;
+    sc.recv.user      = &ctx;
+    sc.recv.cancel.fn = listen_cancelled;
+    if (clip) {
+        sc.recv.on_clip   = ld_clipsync_on_packet;
+        sc.recv.clip_user = clip;
+    }
+
+    ld_server_t *srv = NULL;
+    if (ld_server_start(&sc, &srv) != LD_OK) {
+        fprintf(stderr, "TCP %u portu dinlenemiyor (kullanımda olabilir; --port deneyin)\n",
+                lo->port);
+        ld_clipsync_stop(clip);
+        ld_discovery_stop(disc);
+        ld_approval_destroy(ctx.approval);
+        ld_clip_backend_free(&backend);
+        return 1;
+    }
+
     log_line("LocalDrop dinliyor: \"%s\"  TCP %u  →  %s  (%d eşzamanlı aktarım)\n", self.name,
-             ld_server_port(srv), dir, workers ? workers : LD_SERVER_DEFAULT_WORKERS);
+             ld_server_port(srv), lo->dir, lo->workers ? lo->workers : LD_SERVER_DEFAULT_WORKERS);
     log_line("Keşif: %s:%u  arayüz: %s   (çıkmak için Ctrl+C)\n", LD_DISCOVERY_GROUP,
              LD_DISCOVERY_PORT, g_iface ? g_iface : "varsayılan");
+    if (clip)
+        log_line("ClipSync açık: %s%s%s (metin, en çok 1 MiB)\n", backend.name,
+                 lo->clip_file ? " → " : "", lo->clip_file ? lo->clip_file : "");
 
     ld_queue_t *lines = NULL;
-    if (!auto_yes) {
+    if (!lo->auto_yes) {
         ld_thread_t *rt = NULL;
         lines = ld_queue_create(16);
         if (lines && ld_thread_start(&rt, stdin_reader, lines) == LD_OK)
@@ -367,8 +443,10 @@ static int cmd_listen(const char *name, uint16_t port, const char *dir, int auto
     log_line("\nKapatılıyor…\n");
     ld_approval_cancel_all(ctx.approval); /* onay bekleyen işçiler serbest */
     ld_server_stop(srv);                  /* etkin aktarımlar kesilir, .ldpart silinir */
+    ld_clipsync_stop(clip);               /* izleyici durur (gelenler artık yok) */
     ld_discovery_stop(disc);              /* BYE gönderir */
     ld_approval_destroy(ctx.approval);
+    ld_clip_backend_free(&backend);
     return 0;
 }
 
@@ -503,9 +581,14 @@ static void usage(void)
     printf("LocalDrop & ClipSync — yerel ağda dosya aktarımı\n\n"
            "Kullanım:\n"
            "  localdrop listen [--name AD] [--port P] [--dir KLASÖR] [--yes] [--workers N]\n"
+           "                   [--clip] [--clip-file DOSYA]\n"
            "      Gelen dosyaları kabul et ve ağda görünür ol.\n"
            "      Varsayılan: --port %u --dir ./received, her dosya için onay sorulur.\n"
            "      Aktarımlar eşzamanlı işlenir (varsayılan 4 işçi); onay istemleri sırayla sorulur.\n"
+           "      --clip            Pano metnini ağdaki eşlerle senkronize et (ClipSync).\n"
+           "      --clip-file DOSYA Sistem panosu yerine bir metin dosyasını pano say (test).\n"
+           "  localdrop sync-clip [listen seçenekleri]\n"
+           "      listen --clip ile aynı.\n"
            "  localdrop peers [--wait SN]\n"
            "      Ağdaki aktif cihazları listele (varsayılan 3 sn).\n"
            "  localdrop send <dosya> --to <ad | ip[:port]>\n"
@@ -541,7 +624,8 @@ static int run(int argc, char **argv)
     }
 
     const char *cmd = argv[1];
-    const char *name = NULL, *dir = "received", *to = NULL, *file = NULL;
+    const char *name = NULL, *dir = "received", *to = NULL, *file = NULL, *clip_file = NULL;
+    int clip = 0;
     long port = LD_DEFAULT_TCP_PORT, wait_s = 3;
     int yes = 0;
     long workers = 0;
@@ -557,6 +641,8 @@ static int run(int argc, char **argv)
         else if (!strcmp(a, "--wait") && has_val)  wait_s = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--workers") && has_val) workers = strtol(argv[++i], NULL, 10);
         else if (!strcmp(a, "--yes") || !strcmp(a, "-y")) yes = 1;
+        else if (!strcmp(a, "--clip"))             clip = 1;
+        else if (!strcmp(a, "--clip-file") && has_val) { clip_file = argv[++i]; clip = 1; }
         else if (a[0] != '-' && !file)             file = a;
         else {
             fprintf(stderr, "Bilinmeyen argüman: %s\n\n", a);
@@ -581,8 +667,11 @@ static int run(int argc, char **argv)
 
     if (!strcmp(cmd, "ifaces"))
         return cmd_ifaces();
-    if (!strcmp(cmd, "listen"))
-        return cmd_listen(name, (uint16_t)port, dir, yes, (int)workers);
+    if (!strcmp(cmd, "listen") || !strcmp(cmd, "sync-clip")) {
+        listen_opts_t lo = { name, (uint16_t)port, dir, yes, (int)workers,
+                             clip || !strcmp(cmd, "sync-clip"), clip_file };
+        return cmd_listen(&lo);
+    }
     if (!strcmp(cmd, "peers"))
         return cmd_peers((int)wait_s);
     if (!strcmp(cmd, "send")) {

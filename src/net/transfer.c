@@ -482,6 +482,52 @@ fail:
     return keep_conn ? LD_OK : r;
 }
 
+/* ---- Pano ------------------------------------------------------------ */
+
+static int handle_clip(ld_conn_t *c, const ld_header_t *h, const uint8_t *p,
+                       const char *peer_name, const char *peer_ip, const ld_recv_opts_t *o)
+{
+    ld_clipboard_t m;
+    if (ld_clipboard_decode(p, h->payload_len, &m) != LD_OK) {
+        ld_conn_send_error(c, 0, LD_PKT_CLIPBOARD, LD_E_PROTOCOL, "bozuk CLIPBOARD");
+        return LD_ERR_PROTO;
+    }
+    uint16_t code = o->on_clip ? o->on_clip(o->clip_user, peer_name, peer_ip, &m) : LD_E_REJECTED;
+    if (code == 0)
+        return ld_conn_send_ack(c, m.clip_id, LD_PKT_CLIPBOARD, h->seq);
+    const char *msg = code == LD_E_REJECTED  ? "pano senkronu kapalı"
+                    : code == LD_E_TOO_LARGE ? "pano içeriği 1 MiB sınırını aşıyor"
+                                             : "pano içeriği reddedildi";
+    /* Reddetmek bağlantıyı bozmaz: sonraki paketler işlenmeye devam eder. */
+    return ld_conn_send_error(c, m.clip_id, LD_PKT_CLIPBOARD, code, msg);
+}
+
+int ld_transfer_send_clip(const ld_clip_send_opts_t *o, const ld_clipboard_t *m,
+                          ld_transfer_result_t *res)
+{
+    memset(res, 0, sizeof *res);
+    const int timeout = o->timeout_ms ? o->timeout_ms : 5000;
+    ld_conn_t c;
+    ld_conn_init(&c, ld_tcp_connect(o->ip, o->port, timeout, o->local_ip), timeout);
+    c.cancel = o->cancel;
+
+    int r = LD_ERR_IO;
+    if (c.s != LD_INVALID_SOCKET && (r = handshake(&c, o->self, res->peer_name)) == LD_OK) {
+        uint8_t pre[LD_CLIPBOARD_FIXED];
+        ld_clipboard_encode_prefix(pre, sizeof pre, m);
+        uint32_t seq;
+        r = ld_conn_send(&c, LD_PKT_CLIPBOARD, pre, sizeof pre, m->data, m->data_len, &seq);
+        if (r == LD_OK)
+            r = wait_reply(&c, LD_PKT_CLIPBOARD, seq, m->clip_id, timeout, res);
+        else
+            r = explain_send_failure(&c, r, res);
+    }
+    res->bytes  = m->data_len;
+    res->status = r;
+    ld_conn_close(&c);
+    return r;
+}
+
 int ld_transfer_serve_conn(ld_socket_t s, const char *peer_ip, const ld_recv_opts_t *o)
 {
     ld_conn_t c;
@@ -500,6 +546,10 @@ int ld_transfer_serve_conn(ld_socket_t s, const char *peer_ip, const ld_recv_opt
         }
         if (r != LD_OK)
             break;
+        if (h.type == LD_PKT_CLIPBOARD) {
+            r = handle_clip(&c, &h, p, peer_name, peer_ip, o);
+            continue;
+        }
         if (h.type != LD_PKT_FILE_META) {
             ld_conn_send_error(&c, 0, h.type, LD_E_PROTOCOL, "FILE_META bekleniyordu");
             r = LD_ERR_PROTO;

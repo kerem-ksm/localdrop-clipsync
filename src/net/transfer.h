@@ -66,6 +66,10 @@ int ld_transfer_send_file(const ld_send_opts_t *o, ld_transfer_result_t *res);
 typedef int (*ld_accept_fn)(void *user, const char *peer_name, const char *peer_ip,
                             const ld_file_meta_t *meta);
 typedef void (*ld_done_fn)(void *user, const ld_transfer_result_t *res);
+/* Gelen CLIPBOARD paketi (çözülmüş, SHA doğrulanmamış). 0 → ACK; aksi halde
+ * dönen LD_E_* koduyla ERROR yanıtlanır. NULL ise pano reddedilir. */
+typedef uint16_t (*ld_clip_fn)(void *user, const char *peer_name, const char *peer_ip,
+                               const ld_clipboard_t *m);
 
 typedef struct {
     const ld_identity_t *self;
@@ -74,9 +78,26 @@ typedef struct {
     ld_accept_fn accept;
     ld_progress_fn progress;
     ld_done_fn   on_done;    /* her aktarım sonunda (başarılı/başarısız) */
+    ld_clip_fn   on_clip;    /* ClipSync kapalıysa NULL */
     void        *user;
+    void        *clip_user;  /* on_clip'in user argümanı */
     ld_cancel_t  cancel;     /* sunucu durdurulurken etkin aktarımları keser */
 } ld_recv_opts_t;
+
+/* ---- Pano gönderimi -------------------------------------------------- */
+
+typedef struct {
+    const ld_identity_t *self;
+    const char *ip;
+    uint16_t    port;
+    const char *local_ip;   /* --iface */
+    int         timeout_ms; /* 0 → 5000 */
+    ld_cancel_t cancel;
+} ld_clip_send_opts_t;
+
+/* Kısa ömürlü bağlantı: connect → el sıkışma → CLIPBOARD → ACK/ERROR. */
+int ld_transfer_send_clip(const ld_clip_send_opts_t *o, const ld_clipboard_t *m,
+                          ld_transfer_result_t *res);
 
 /* Kabul edilmiş tek bir bağlantıya hizmet eder: el sıkışma, ardından karşı
  * taraf bağlantıyı kapatana dek FILE_META'larla başlayan aktarımlar.
