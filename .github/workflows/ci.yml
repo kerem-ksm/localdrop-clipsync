@@ -40,7 +40,9 @@ jobs:
 
   macos:
     name: macOS · clang
-    runs-on: macos-latest
+    # macos-latest (arm64) bu hesapta kapasite nedeniyle 15 dk içinde runner
+    # alamadı (3 deneme, iş iptal). Intel imajı aynı POSIX + Apple Clang yolunu sınar.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
