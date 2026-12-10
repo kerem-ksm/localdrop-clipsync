@@ -70,7 +70,7 @@ message(STATUS "LocalDrop platform: ${LD_PLATFORM}")
 #   ld_core      (STATIC) : src/core/*          -> protokol, crc32, sha256
 #   ld_platform  (STATIC) : src/platform/*      -> ws2_32 / Threads::Threads
 #   ld_net       (STATIC) : src/net/*           -> discovery (UDP), transfer (TCP)
-#   ld_clipboard (STATIC) : src/clipboard/*     -> (Aşama 3)
+#   ld_clipboard (STATIC) : src/clipboard/*     -> ClipSync dedup + motor
 #   localdrop    (EXE)    : src/app/main.c
 #   tests/                : CTest ile birim testleri
 # ---------------------------------------------------------------------------
@@ -116,8 +116,13 @@ add_library(ld_net STATIC
     src/net/transfer.c)
 target_link_libraries(ld_net PUBLIC ld_core ld_platform ld_util PRIVATE ld_warnings)
 
+# ClipSync: dedup (saf mantık) + motor (izleyici iş parçacığı, eşlere gönderim)
+add_library(ld_clipboard STATIC
+    src/clipboard/dedup.c)
+target_link_libraries(ld_clipboard PUBLIC ld_net ld_core ld_platform PRIVATE ld_warnings)
+
 add_executable(localdrop src/app/main.c)
-target_link_libraries(localdrop PRIVATE ld_net ld_warnings)
+target_link_libraries(localdrop PRIVATE ld_clipboard ld_net ld_warnings)
 
 if(LD_BUILD_TESTS)
     enable_testing()

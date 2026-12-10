@@ -181,6 +181,28 @@ typedef struct {
 size_t ld_error_encode(uint8_t *out, size_t cap, const ld_error_msg_t *m);
 int    ld_error_decode(const uint8_t *in, size_t len, ld_error_msg_t *m);
 
+/* ---- CLIPBOARD (PROTOCOL.md §4.7) ------------------------------------ */
+
+#define LD_CLIPBOARD_FIXED 60u
+
+enum { LD_CLIP_FMT_TEXT_UTF8 = 1, LD_CLIP_FMT_IMAGE_PNG = 2, LD_CLIP_FMT_HTML_UTF8 = 3 };
+
+typedef struct {
+    uint64_t       clip_id;
+    uint8_t        origin_id[LD_DEVICE_ID_SIZE];
+    uint8_t        format;
+    uint8_t        sha256[LD_SHA256_SIZE];
+    const uint8_t *data;     /* decode: girdinin içine işaret eder (kopya yok) */
+    size_t         data_len;
+} ld_clipboard_t;
+
+/* Yalnız 60 baytlık sabit kısmı yazar; data ikinci parça olarak gönderilir
+ * (ld_conn_send'in a||b biçimi). LD_CLIPBOARD_FIXED veya 0 (cap yetersiz). */
+size_t ld_clipboard_encode_prefix(uint8_t *out, size_t cap, const ld_clipboard_t *m);
+/* reserved ≠ 0 veya bilinmeyen format → LD_ERR_PROTO. SHA-256'yı DOĞRULAMAZ
+ * (bkz. clipboard/dedup.c). */
+int    ld_clipboard_decode(const uint8_t *in, size_t len, ld_clipboard_t *m);
+
 /* ---- Yardımcılar ----------------------------------------------------- */
 
 /* PROTOCOL.md §4.2: v1'de yalnız tek bileşenli, güvenli dosya adları. */

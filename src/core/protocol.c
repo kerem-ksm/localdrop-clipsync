@@ -349,3 +349,34 @@ const char *ld_path_basename(const char *path)
             base = p + 1;
     return base;
 }
+
+/* ---- CLIPBOARD ------------------------------------------------------- */
+
+size_t ld_clipboard_encode_prefix(uint8_t *out, size_t cap, const ld_clipboard_t *m)
+{
+    if (cap < LD_CLIPBOARD_FIXED)
+        return 0;
+    ld_put_u64be(out + 0, m->clip_id);
+    memcpy(out + 8, m->origin_id, LD_DEVICE_ID_SIZE);
+    out[24] = m->format;
+    out[25] = out[26] = out[27] = 0;
+    memcpy(out + 28, m->sha256, LD_SHA256_SIZE);
+    return LD_CLIPBOARD_FIXED;
+}
+
+int ld_clipboard_decode(const uint8_t *in, size_t len, ld_clipboard_t *m)
+{
+    if (len < LD_CLIPBOARD_FIXED)
+        return LD_ERR_PROTO;
+    if (in[25] || in[26] || in[27])
+        return LD_ERR_PROTO;
+    if (in[24] < LD_CLIP_FMT_TEXT_UTF8 || in[24] > LD_CLIP_FMT_HTML_UTF8)
+        return LD_ERR_PROTO;
+    m->clip_id = ld_get_u64be(in + 0);
+    memcpy(m->origin_id, in + 8, LD_DEVICE_ID_SIZE);
+    m->format = in[24];
+    memcpy(m->sha256, in + 28, LD_SHA256_SIZE);
+    m->data     = in + LD_CLIPBOARD_FIXED;
+    m->data_len = len - LD_CLIPBOARD_FIXED;
+    return LD_OK;
+}

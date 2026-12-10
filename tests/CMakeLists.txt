@@ -40,3 +40,7 @@ add_executable(test_clipboard test_clipboard.c)
 target_link_libraries(test_clipboard PRIVATE ld_platform ld_core ld_warnings)
 add_test(NAME clipboard COMMAND test_clipboard)
 set_tests_properties(clipboard PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+add_executable(test_clip_dedup test_clip_dedup.c)
+target_link_libraries(test_clip_dedup PRIVATE ld_clipboard ld_warnings)
+add_test(NAME clip_dedup COMMAND test_clip_dedup)
